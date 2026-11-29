@@ -3035,7 +3035,7 @@ test('gateway: Responses 首段前连续过载，丢弃失败流且持续重试'
     res.write(frame([
       { type: 'response.output_item.added', item: reasoning },
       { type: 'response.output_item.done', item: reasoning },
-      { type: 'response.reasoning_summary_text.done', text: '' },
+      { type: 'response.reasoning_summary_part.added', item_id: 'rs_1', summary_index: 0 },
     ][hits - 1]));
     res.end(frame({ type: 'response.failed', response: { id, error: { message: 'Our servers are currently overloaded. Please try again later.' } } }));
   });

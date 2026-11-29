@@ -923,6 +923,8 @@ async function pipeResponsesSse(upstream, res, out, shouldRetry = null, startSse
         && (json?.item?.type === 'message' || json?.item?.type === 'reasoning')
         && !json.item.content?.length && (json.item.summary == null || (Array.isArray(json.item.summary)
           && json.item.summary.every(part => part?.type === 'summary_text' && part.text === ''))))
+      || (type === 'response.reasoning_summary_part.added' && json?.part == null
+        && Number.isInteger(json?.summary_index) && json.summary_index >= 0)
       || (/^response\.(?:content_part|reasoning_summary_part)\.(?:added|done)$/.test(type)
         && !json?.part?.text && !json?.part?.refusal && ['output_text', 'summary_text', 'refusal'].includes(json?.part?.type))
       || (/^response\.(?:output_text|reasoning_summary_text|reasoning_text|refusal)\.(?:delta|done)$/.test(type)
