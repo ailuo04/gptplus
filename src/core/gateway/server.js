@@ -68,6 +68,8 @@ const REQUEST_TIMEOUT_MS = 15 * 60 * 1000; // 长思考模型可能要十几分�
 const PROBE_TIMEOUT_MS = 5000;
 const UPSTREAM_TRANSIENT_RETRY_DELAY_MS = 250;
 const MAX_RETRY_DELAY_MS = 30000;
+const UPSTREAM_RETRY_BUDGET_MS = 120000;
+const MAX_UPSTREAM_RETRIES = 5;
 
 /** 上游 400 且报错提到这些参数时，去掉可选参数重试一次（老中转的兼容姿势）。 */
 const COMPAT_TRIGGER = /stream_options|prompt_cache_key|cache_control|reasoning_effort|output_config|thinking|max_tokens|tool_choice|parallel_tool_calls|temperature|unknown|unsupported|not supported/i;
@@ -238,6 +240,8 @@ function createGateway(deps = {}) {
   } = deps;
   const requestTimeoutMs = Number.isFinite(Number(deps.requestTimeoutMs)) && Number(deps.requestTimeoutMs) > 0
     ? Number(deps.requestTimeoutMs) : REQUEST_TIMEOUT_MS;
+  const retryBudgetMs = deps.retryBudgetMs ?? UPSTREAM_RETRY_BUDGET_MS;
+  const maxRetries = deps.maxRetries ?? MAX_UPSTREAM_RETRIES;
   // deps.fetch 是契约外的测试注入点：null/undefined 表示用全局 fetch，
   // 显式传了别的类型说明调用方写错了，直接报错而不是静默忽略。
   const doFetch = deps.fetch == null ? globalThis.fetch : deps.fetch;
@@ -879,7 +883,13 @@ function createGateway(deps = {}) {
     let finalLogged = false;
     let retryKind = 'none';
     let retryCount = 0;
+    let retryDeadline = null;
+    let retryDeadlineAt = null;
     let upstreamStage = 'upstream-connect';
+    const retryExhausted = (reason, cause) => Object.assign(
+      new Error(`${reason}，已重试 ${retryCount} 次${cause ? `：${cause.message}` : ''}`),
+      { statusCode: 503, retryOutcome: 'exhausted' },
+    );
 
     // 所有已进入上游处理的请求都必须有且只有一条终结记录，避免统计漏项或重复计数。
     const logFinal = (entry = {}) => {
@@ -1181,6 +1191,7 @@ function createGateway(deps = {}) {
               msg: `上游返回失败事件: ${pipe.failed.message}`,
               status: 502,
               failureStage: 'upstream-stream',
+              ...(canRetry && isTransientUpstreamError(pipe.failed) && res.headersSent ? { retryOutcome: 'output-forwarded' } : {}),
               ...partialUsage(),
             });
             // 上游的 response.failed/error 已经逐字节转发，不能再补发第二个失败帧。
@@ -1188,6 +1199,7 @@ function createGateway(deps = {}) {
             return;
           }
           if (!pipe.completed) {
+            const outputForwarded = res.headersSent;
             startSse();
             const message = '上游响应在 response.completed 之前结束';
             logFinal({
@@ -1195,6 +1207,7 @@ function createGateway(deps = {}) {
               msg: `流式转发失败: ${message}`,
               status: 502,
               failureStage: 'upstream-stream',
+              ...(canRetry && outputForwarded ? { retryOutcome: 'output-forwarded' } : {}),
               ...partialUsage(),
             });
             sendResponsesFailure(res, { responseId: pipe.responseId, message });
@@ -1232,7 +1245,8 @@ function createGateway(deps = {}) {
           firstTextMs: firstTextAt != null ? firstTextAt - startedMono : undefined,
         });
       } catch (err) {
-        if (canRetry && !res.headersSent && (err.retryUpstream || signal.aborted || isTransientUpstreamError(err))) throw err;
+        const retryable = canRetry && (err.retryUpstream || signal.aborted || isTransientUpstreamError(err));
+        if (retryable && !res.headersSent) throw err;
         err.message = redactDiagnostic(err.message, [provider]);
         if (clientGone) {
           finalizeClientGone();
@@ -1244,6 +1258,7 @@ function createGateway(deps = {}) {
           msg: `流式转发失败: ${err.message}`,
           status: 502,
           failureStage: 'upstream-stream',
+          ...(retryable && !controller.signal.aborted ? { retryOutcome: 'output-forwarded' } : {}),
           ...partialUsage(),
         });
         if (adapter.passthrough) {
@@ -1262,6 +1277,11 @@ function createGateway(deps = {}) {
         const attempt = new AbortController();
         const timer = setTimeout(() => attempt.abort(new Error('上游响应超时')), requestTimeoutMs);
         timer.unref();
+        // Bound recovery before streaming begins, without cutting off a recovered stream.
+        const recoveryTimer = retryDeadline === null ? null : setTimeout(() => {
+          if (!res.headersSent) attempt.abort(retryExhausted('上游重试时间已用尽'));
+        }, Math.max(0, retryDeadline - performance.now()));
+        recoveryTimer?.unref();
         let retryError;
         try {
           await runAttempt(AbortSignal.any([controller.signal, attempt.signal]));
@@ -1272,21 +1292,28 @@ function createGateway(deps = {}) {
           retryError = attempt.signal.aborted ? attempt.signal.reason : err;
         } finally {
           clearTimeout(timer);
+          clearTimeout(recoveryTimer);
           if (retryError && pipe) pipe = null;
           if (retryError) attempt.abort();
         }
         stream = null;
-        const backoff = Math.min(MAX_RETRY_DELAY_MS, UPSTREAM_TRANSIENT_RETRY_DELAY_MS * 2 ** retryCount);
-        const waitMs = Math.max(backoff, retryAfterMs(retryError.retryAfter));
-        logEntry({ level: 'warn', ...baseLog, status: retryError.upstreamStatus || 502,
-          msg: `上游临时错误，${Math.round(waitMs)}ms 后重试（第 ${retryCount + 1} 次）: ${retryError.message}` });
-        // Delay in chunks to stay within Node's timer range for large Retry-After values.
-        let remaining = waitMs;
-        while (remaining > 0) {
-          const interval = Math.min(remaining, MAX_RETRY_DELAY_MS);
-          await delay(interval, undefined, { signal: controller.signal });
-          remaining -= interval;
+        if (retryError.retryOutcome === 'exhausted') throw retryError;
+        if (retryCount >= maxRetries) throw retryExhausted('上游连续失败，达到自动重试次数上限', retryError);
+        if (retryDeadline === null) {
+          retryDeadline = performance.now() + retryBudgetMs;
+          retryDeadlineAt = Date.now() + retryBudgetMs;
         }
+        const backoff = Math.min(MAX_RETRY_DELAY_MS, UPSTREAM_TRANSIENT_RETRY_DELAY_MS * 2 ** retryCount);
+        const retryAfter = retryAfterMs(retryError.retryAfter);
+        const waitMs = Math.max(backoff, retryAfter);
+        if (waitMs >= retryDeadline - performance.now()) {
+          throw retryExhausted(retryAfter > backoff ? '上游要求的等待时间超过自动重试上限' : '上游重试时间已用尽', retryError);
+        }
+        logEntry({ level: 'warn', ...baseLog, status: retryError.upstreamStatus || 502,
+          retryAt: Date.now() + waitMs, retryDeadlineAt, retryAttempt: retryCount + 1,
+          msg: `上游临时错误，${Math.round(waitMs)}ms 后重试（第 ${retryCount + 1} 次）: ${retryError.message}` });
+        await delay(waitMs, undefined, { signal: controller.signal });
+        if (performance.now() >= retryDeadline) throw retryExhausted('上游重试时间已用尽', retryError);
         retryKind = 'transient';
         retryCount += 1;
       }
@@ -1303,6 +1330,7 @@ function createGateway(deps = {}) {
         msg: `上游请求失败: ${err.message}`,
         status,
         failureStage: upstreamStage,
+        ...(err.retryOutcome ? { retryOutcome: err.retryOutcome } : {}),
       });
       if (!res.headersSent) sendProtocolError(status, err.message, status < 500 ? 'invalid_request_error' : 'api_error');
     } finally {

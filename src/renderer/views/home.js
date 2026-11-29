@@ -421,6 +421,7 @@ const REQUEST_FAILURE = {
   'client-disconnect': '客户端断开',
 };
 const REQUEST_RETRY = { transient: '上游瞬时错误，已重试', compat: '参数不兼容，已重试', none: '未重试' };
+const RETRY_OUTCOME = { exhausted: '已达重试上限', 'output-forwarded': '已开始转发，网关未重放请求' };
 
 function openRequestDetail(ctx, row, model, provider) {
   const { el, fmt, icon, state } = ctx;
@@ -440,7 +441,7 @@ function openRequestDetail(ctx, row, model, provider) {
     ['生成速度', row.estimatedUsage === true ? '未记录' : metric(row.speed, (speed) => speed.toFixed(1) + ' tok/s')],
     ['总耗时', metric(row.ms, fmt.dur)],
     ['失败阶段', status >= 200 && status < 300 ? '无' : REQUEST_FAILURE[phase] || '未记录'],
-    ['重试', REQUEST_RETRY[retry] || '未记录'],
+    ['重试', [REQUEST_RETRY[retry], RETRY_OUTCOME[row.retryOutcome]].filter(Boolean).join(' · ') || '未记录'],
   ];
   // Keep sharing safe even if a provider name, URL or upstream message contains credentials.
   const summary = ['gpt++ 请求摘要', ...fields.map(([label, value]) => label + '：' + value)].join('\n');
@@ -464,6 +465,22 @@ function recentCard(ctx) {
   const rows = settledEntries(state)
     .sort((a, b) => Number(b.at || 0) - Number(a.at || 0))
     .slice(0, 5);
+  const retries = new Map();
+  const now = Date.now();
+  const gateway = state.gateway || state.status?.gateway;
+  for (const entry of state.logs || []) {
+    if (!entry.requestId) continue;
+    if (entry.final || entry.usageRecord) retries.delete(entry.requestId);
+    else if (gateway?.running && entry.retryAt && entry.retryDeadlineAt > now
+      && (!gateway.startedAt || entry.at >= gateway.startedAt)) {
+      retries.delete(entry.requestId);
+      retries.set(entry.requestId, entry);
+    }
+  }
+  const latestRetry = Array.from(retries.values()).at(-1);
+  const retryNotice = latestRetry ? el('div', { class: 'home-recent-retry', attrs: { role: 'status' },
+    text: `网关正在重试 ${retries.size} 个请求 · 第 ${latestRetry.retryAttempt} 次，计划 ${fmt.clock(latestRetry.retryAt)} 发起`,
+  }) : null;
 
   const head = el('header', { class: 'card-head' }, [
     icon('activity', 14),
@@ -493,7 +510,10 @@ function recentCard(ctx) {
         el('div', { class: 'home-recent-main' }, [
           el('button', { class: 'home-recent-model home-recent-detail-button ellipsis', type: 'button', title: '查看请求详情',
             on: { click: () => openRequestDetail(ctx, row, model, provider) }, text: model || provider }),
-          el('span', { class: 'home-recent-provider ellipsis', title: provider, text: provider }),
+          el('span', { class: 'home-recent-provider ellipsis',
+            title: [provider, RETRY_OUTCOME[row.retryOutcome]].filter(Boolean).join(' · '),
+            text: [provider, RETRY_OUTCOME[row.retryOutcome]].filter(Boolean).join(' · '),
+          }),
         ]),
         el('span', { class: 'home-recent-effort', title: effortTitle }, effort ? [
           el('span', { class: 'home-recent-effort-key', text: 'effort' }),
@@ -507,7 +527,7 @@ function recentCard(ctx) {
       el('span', { text: '还没有请求记录。在 ChatGPT 里选一个已注入的模型发起对话，这里会出现每次调用的耗时与状态。' }),
     ]);
 
-  return el('section', { class: 'card home-recent' }, [head, body]);
+  return el('section', { class: 'card home-recent' }, [head, retryNotice, body].filter(Boolean));
 }
 
 // ============ 今日流量 ============

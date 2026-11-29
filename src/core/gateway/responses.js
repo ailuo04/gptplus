@@ -919,6 +919,7 @@ async function pipeResponsesSse(upstream, res, out, shouldRetry = null, startSse
     // Opaque reasoning metadata can be dropped with an unsuccessful attempt.
     // Commit on real content, a tool item, or an event we cannot safely classify.
     const prefix = type === 'response.created' || type === 'response.in_progress' || type === 'response.queued' || type === 'ping'
+      || type === 'response.metadata'
       || ((type === 'response.output_item.added' || type === 'response.output_item.done')
         && (json?.item?.type === 'message' || json?.item?.type === 'reasoning')
         && !json.item.content?.length && (json.item.summary == null || (Array.isArray(json.item.summary)

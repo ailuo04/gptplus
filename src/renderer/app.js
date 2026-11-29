@@ -557,8 +557,8 @@ function handleIncomingLog(entry, rerender = renderCurrent) {
   if (finalRecord) mergeUsageRecords([normalized]);
   updateUsageBadge();
   if (state.view === 'usage') rerender(false, { preserveScrollTop: true });
-  // 主页也展示最近请求与今日流量：只在请求终结时重绘一次，不跟着中间日志刷新。
-  else if (state.view === 'home' && finalRecord) rerender(false, { preserveScrollTop: true });
+  // Only terminal records and retry updates affect the home view.
+  else if (state.view === 'home' && (finalRecord || normalized.retryAt)) rerender(false, { preserveScrollTop: true });
 }
 
 function logLocal(level, msg) {

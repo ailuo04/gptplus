@@ -1895,6 +1895,34 @@ test('主页打开请求详情时可复制无正文和凭据的结构化摘要',
   }
 });
 
+test('home shows an active gateway retry and clears it when the request ends', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    const homeMod = await import(pathToFileURL(path.join(tmp, 'views', 'home.js')).href);
+    installFakeDom();
+    const now = Date.now();
+    const root = new FakeNode('main');
+    const retry = { at: now, requestId: 'retry_live', model: 'fapi__m', status: 502,
+      retryAt: now + 15000, retryDeadlineAt: now + 60000, retryAttempt: 2 };
+    const expired = { ...retry, requestId: 'retry_old', retryDeadlineAt: now - 1 };
+    const state = fixtureState({ logs: [expired, retry] });
+    const ctx = makeCtx(appMod, state);
+    homeMod.renderHome(root, ctx, new FakeNode('div'));
+    assert.match(root.allText(), /网关正在重试 1 个请求/);
+    assert.match(root.allText(), /第 2 次/);
+    state.logs.push({ ...retry, at: now + 1, retryAt: undefined, final: true, status: 503, retryOutcome: 'exhausted' });
+    homeMod.renderHome(root, ctx, new FakeNode('div'));
+    assert.doesNotMatch(root.allText(), /网关正在重试/);
+    assert.match(root.allText(), /已达重试上限/);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('主页最近请求悬停状态码显示中文结果与可能原因', async () => {
   const tmp = copyRendererToTemp();
   try {

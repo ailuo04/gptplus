@@ -617,9 +617,9 @@ const SAMPLE_PROVIDER = {
   ],
 };
 
-async function withGateway({ providers = [SAMPLE_PROVIDER], gatewayPatch = {}, logs = [], taskObserver = null, paths = null, usageLive = null } = {}) {
+async function withGateway({ providers = [SAMPLE_PROVIDER], gatewayPatch = {}, logs = [], taskObserver = null, paths = null, usageLive = null, retryBudgetMs, maxRetries } = {}) {
   const store = makeStore(providers, gatewayPatch);
-  const gw = createGateway({ store, log: (entry) => logs.push(entry), taskObserver, paths, usageLive });
+  const gw = createGateway({ store, log: (entry) => logs.push(entry), taskObserver, paths, usageLive, retryBudgetMs, maxRetries });
   const started = await gw.start({ port: 0, host: '127.0.0.1', token: gatewayPatch.token ?? '' });
   return { gw, store, logs, port: started.port, base: started.url };
 }
@@ -3055,6 +3055,100 @@ test('gateway: Responses 首段前连续过载，丢弃失败流且持续重试'
   }
 });
 
+test('gateway: retries fapi overload after response.metadata before any output', { timeout: 5000 }, async (t) => {
+  const frame = (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  const start = (id) => [
+    { type: 'response.created', response: { id } },
+    { type: 'response.in_progress', response: { id } },
+  ];
+  const metadata = { type: 'response.metadata', sequence_number: 2, metadata: { source: 'mock' } };
+  const success = [
+    ...start('resp_ok'), metadata,
+    { type: 'response.output_text.delta', delta: 'ok' },
+    { type: 'response.completed', response: { id: 'resp_ok', output: [] } },
+  ].map(frame).join('');
+  let attempts = 0;
+  const upstream = await startMockUpstream((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (++attempts !== 1) return res.end(success);
+    for (const event of [...start('resp_failed'), metadata]) res.write(frame(event));
+    res.end(frame({ type: 'response.failed', response: { id: 'resp_failed', error: {
+      message: 'Our servers are currently overloaded. Please try again later.',
+    } } }));
+  });
+  t.after(() => upstream.close());
+  const logs = [];
+  const { gw, base } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }], logs });
+  t.after(() => gw.stop());
+  const res = await postJson(`${base}/responses`, { model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true });
+  assert.equal(res.status, 200);
+  assert.equal(res.text, success);
+  assert.equal(attempts, 2);
+  assert.deepEqual(logs.filter(entry => entry.final).map(entry => [entry.status, entry.retryCount]), [[200, 1]]);
+});
+
+test('gateway: repeated overload stops after the retry limit and publishes progress', { timeout: 5000 }, async (t) => {
+  const upstream = await startMockUpstream((_req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'overloaded' } }));
+  });
+  t.after(() => upstream.close());
+  const { gw, base, logs } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }], maxRetries: 1 });
+  t.after(() => gw.stop());
+  const res = await fetch(`${base}/responses`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true }),
+    signal: AbortSignal.timeout(1800),
+  });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error.message, /已重试 1 次.*overloaded/);
+  assert.equal(upstream.requests.length, 2);
+  const scheduled = logs.filter(entry => entry.retryAt);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].retryAttempt, 1);
+  assert.ok(scheduled[0].retryDeadlineAt > scheduled[0].retryAt);
+  assert.deepEqual(logs.filter(entry => entry.final).map(entry => [entry.status, entry.retryCount, entry.retryOutcome]), [[503, 1, 'exhausted']]);
+});
+
+test('gateway: Retry-After past the budget returns a failure without retrying early', { timeout: 5000 }, async (t) => {
+  const upstream = await startMockUpstream((_req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '600' });
+    res.end(JSON.stringify({ error: { message: 'overloaded' } }));
+  });
+  t.after(() => upstream.close());
+  const { gw, base, logs } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }] });
+  t.after(() => gw.stop());
+  const res = await fetch(`${base}/responses`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'p_ab12cd__gpt-6.1-sol', input: 'hi' }),
+    signal: AbortSignal.timeout(1800),
+  });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error.message, /上游要求的等待时间超过自动重试上限/);
+  assert.equal(upstream.requests.length, 1);
+  assert.equal(logs.find(entry => entry.final).retryOutcome, 'exhausted');
+});
+
+test('gateway: an in-flight retry cannot outlive the retry budget', { timeout: 5000 }, async (t) => {
+  let attempts = 0;
+  const upstream = await startMockUpstream((_req, res) => {
+    if (++attempts !== 1) return;
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'overloaded' } }));
+  });
+  t.after(() => upstream.close());
+  const { gw, base } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }], retryBudgetMs: 900 });
+  t.after(() => gw.stop());
+  const res = await fetch(`${base}/responses`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true }),
+    signal: AbortSignal.timeout(2600),
+  });
+  assert.equal(res.status, 503);
+  assert.match((await res.json()).error.message, /重试时间已用尽/);
+  assert.equal(attempts, 2);
+});
+
 test('gateway: cancel during Retry-After does not retry or leave an open request', { timeout: 5000 }, async (t) => {
   const upstream = await startMockUpstream((req, res) => {
     res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '60' });
@@ -3090,11 +3184,12 @@ test('gateway: overload after a tool call is not replayed', async (t) => {
     res.end();
   });
   t.after(() => upstream.close());
-  const { gw, base } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }] });
+  const { gw, base, logs } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }] });
   t.after(() => gw.stop());
   const res = await postJson(`${base}/responses`, { model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true });
   assert.deepEqual(parseFrames(res.text).map(frame => frame.json.type), ['response.output_item.added', 'response.failed']);
   assert.equal(upstream.requests.length, 1);
+  assert.equal(logs.find(entry => entry.final).retryOutcome, 'output-forwarded');
 });
 
 test('gateway: responses 透传（非流式）原样转发 JSON', async () => {
@@ -3210,6 +3305,7 @@ test('gateway: responses 透传提前 EOF -> 补发单个失败收口并记日�
     assert.equal(frames.filter((frame) => frame.json?.type === 'response.failed').length, 1);
     assert.match(res.text, /response\.completed 之前结束/);
     assert.ok(logs.some((l) => l.msg === '流式转发失败: 上游响应在 response.completed 之前结束'));
+    assert.equal(logs.find(entry => entry.final).retryOutcome, 'output-forwarded');
   } finally {
     await ctx.gw.stop();
     await upstream.close();
