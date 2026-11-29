@@ -670,7 +670,7 @@ test('对等网关：A↔B 双向清单授权、独立上游凭据、Responses J
     assert.equal(body.model, 'model-' + side.toLowerCase(), 'the origin gateway must restore its upstream model ID');
     if (body.input === 'hold-open') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
-      res.write('event: response.created\\ndata: ' + JSON.stringify({ type: 'response.created', response: { id: 'hold-' + side, status: 'in_progress' } }) + '\\n\\n');
+      res.write('event: response.output_text.delta\ndata: ' + JSON.stringify({ type: 'response.output_text.delta', delta: side }) + '\n\n');
       res.on('close', () => { if (!res.writableEnded) canceledStreams += 1; });
       return;
     }
@@ -795,7 +795,7 @@ test('对等代理链路：上游超时会中止请求并返回脱敏失败，�
   const gateway = createGateway({ store, requestTimeoutMs: 30 });
   const started = await gateway.start({ port: 0, host: '127.0.0.1', token: '' });
   t.after(() => gateway.stop());
-  const result = await postJson(started.url + '/responses', { model: 'p_ab12cd__slow-model', input: 'slow', stream: false });
+  const result = await postJson(started.url + '/responses', { model: 'p_ab12cd__slow-model', input: 'slow', stream: false }, { 'User-Agent': 'gptplus-diagnostics' });
   assert.equal(result.status, 502);
   assert.match(result.text, /上游响应超时|请求超时/);
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1748,10 +1748,10 @@ test('Anthropic tool choice required preserves the no-parallel constraint', () =
 // 4. 失败路径 / 兼容重试 / 生命周期 / 环形日志
 // ---------------------------------------------------------------------------
 
-test('上游 5xx -> 502 JSON 错误，且写入 error 日志', async () => {
+test('上游不可恢复的 5xx -> 502 JSON 错误，且写入 error 日志', async () => {
   const upstream = await startMockUpstream((req, res) => {
     res.writeHead(500, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: 'upstream exploded' } }));
+    res.end(JSON.stringify({ error: { code: 'model_not_found', message: 'model not found' } }));
   });
   const providers = [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }];
   const logs = [];
@@ -1763,7 +1763,7 @@ test('上游 5xx -> 502 JSON 错误，且写入 error 日志', async () => {
       input: 'hi',
     });
     assert.equal(res.status, 502);
-    assert.equal(JSON.parse(res.text).error.message, 'upstream exploded');
+    assert.equal(JSON.parse(res.text).error.message, 'model not found');
     const errorLog = logs.find((e) => e.level === 'error');
     assert.ok(errorLog, '应有 error 日志');
     assert.equal(errorLog.status, 502);
@@ -1921,7 +1921,7 @@ test('Chat 推理参数被拒绝时不静默删除后伪装成功', async () => 
       reasoning: { effort: 'medium' },
     });
     assert.equal(res.status, 502);
-    assert.equal(calls, 2, '502 只允许一次保留参数的瞬时重试');
+    assert.equal(calls, 1, '明确拒绝推理参数时不重复相同请求');
     assert.match(res.text, /unsupported reasoning_effort/);
   } finally {
     await ctx.gw.stop();
@@ -2967,11 +2967,11 @@ test('gateway: 首页上游测试只允许已启用的模型并使用真实网�
   }
 });
 
-test('gateway: Responses 上游瞬时 502 -> 只重试一次并成功', async () => {
+test('gateway: Responses 连续 HTTP 502 后持续重试并成功', async () => {
   let hits = 0;
   const upstream = await startMockUpstream((req, res) => {
     hits += 1;
-    if (hits === 1) {
+    if (hits <= 3) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: { message: 'Unknown error' } }));
       return;
@@ -3005,9 +3005,9 @@ test('gateway: Responses 上游瞬时 502 -> 只重试一次并成功', async ()
     }, { 'User-Agent': 'codex_cli_rs/transient-retry' });
     assert.equal(res.status, 200);
     assert.equal(JSON.parse(res.text).id, 'resp_retry');
-    assert.equal(hits, 2);
-    assert.deepEqual(upstream.requests.map(request => request.headers['user-agent']), ['codex_cli_rs/transient-retry', 'codex_cli_rs/transient-retry']);
-    assert.ok(logs.some((entry) => entry.msg.includes('短暂重试一次')));
+    assert.equal(hits, 4);
+    assert.ok(upstream.requests.every(request => request.headers['user-agent'] === 'codex_cli_rs/transient-retry'));
+    assert.equal(logs.filter(entry => entry.level === 'warn' && /临时错误/.test(entry.msg)).length, 3);
     const final = logs.find((entry) => entry.final === true);
     assert.equal(final.retryKind, 'transient');
     assert.equal(final.failureStage, undefined);
@@ -3016,6 +3016,73 @@ test('gateway: Responses 上游瞬时 502 -> 只重试一次并成功', async ()
     await upstream.close();
   }
 });
+test('gateway: Responses 首段前连续过载，丢弃失败流且持续重试', async () => {
+  let hits = 0;
+  const frame = (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  const success = frame({ type: 'response.completed', response: { id: 'resp_good', output: [] } });
+  const upstream = await startMockUpstream((req, res) => {
+    const id = `resp_overload_${++hits}`;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (hits > 3) return res.end(success);
+    res.write(frame({ type: 'response.created', response: { id } }));
+    res.end(frame({ type: 'response.failed', response: { id, error: { message: 'The model is overloaded' } } }));
+  });
+  const ctx = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }] });
+  try {
+    const res = await postJson(`http://127.0.0.1:${ctx.port}/v1/responses`, {
+      model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true,
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.text, success);
+    assert.equal(hits, 4);
+  } finally {
+    await ctx.gw.stop();
+    await upstream.close();
+  }
+});
+
+test('gateway: cancel during Retry-After does not retry or leave an open request', { timeout: 5000 }, async (t) => {
+  const upstream = await startMockUpstream((req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '60' });
+    res.end(JSON.stringify({ error: { message: 'overloaded' } }));
+  });
+  t.after(() => upstream.close());
+  const { gw, base } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }] });
+  t.after(() => gw.stop());
+  const controller = new AbortController();
+  let finish;
+  const finished = new Promise(resolve => { finish = resolve; });
+  const unsubscribe = gw.on('log', (entry) => {
+    if (entry.level === 'warn' && /60000ms/.test(entry.msg)) controller.abort();
+    if (entry.final) finish(entry);
+  });
+  t.after(unsubscribe);
+  await assert.rejects(fetch(`${base}/responses`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true }),
+    signal: controller.signal,
+  }), { name: 'AbortError' });
+  assert.equal((await finished).status, 499);
+  assert.equal(upstream.requests.length, 1);
+});
+
+test('gateway: overload after a tool call is not replayed', async (t) => {
+  const upstream = await startMockUpstream((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const event of [
+      { type: 'response.output_item.added', item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'test' } },
+      { type: 'response.failed', response: { error: { code: 'overloaded_error', message: 'overloaded' } } },
+    ]) res.write(`data: ${JSON.stringify(event)}\n\n`);
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const { gw, base } = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }] });
+  t.after(() => gw.stop());
+  const res = await postJson(`${base}/responses`, { model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true });
+  assert.deepEqual(parseFrames(res.text).map(frame => frame.json.type), ['response.output_item.added', 'response.failed']);
+  assert.equal(upstream.requests.length, 1);
+});
+
 test('gateway: responses 透传（非流式）原样转发 JSON', async () => {
   const responseObject = {
     id: 'resp_ns1',
@@ -3060,7 +3127,7 @@ test('gateway: responses 透传上游 5xx 直接 502，不做 compat 重试', as
     hits += 1;
     // 报错文本刻意匹配 COMPAT_TRIGGER（openai 适配器会因此重试一次）
     res.writeHead(500, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ error: { message: 'Unknown error' } }));
+    res.end(JSON.stringify({ error: { message: 'Unknown parameter: temperature' } }));
   });
   const provider = {
     id: 'p_resp01',
@@ -3081,7 +3148,7 @@ test('gateway: responses 透传上游 5xx 直接 502，不做 compat 重试', as
       stream: false,
     });
     assert.equal(res.status, 502);
-    assert.match(res.text, /Unknown error/);
+    assert.match(res.text, /Unknown parameter/);
     assert.equal(hits, 1, '透传模式不应触发兼容重试');
     const fail = logs.find((l) => l.msg && l.msg.startsWith('上游请求失败'));
     assert.ok(fail, '应有失败日志');
@@ -3247,7 +3314,7 @@ test('上游 404（地址填错）不做兼容重发，状态码原样转给客�
   }
 });
 
-test('502 拒绝 reasoning_effort 时保留档位重试一次，不降档', async () => {
+test('502 明确拒绝 reasoning_effort 时不重试，也不降档', async () => {
   const upstream = await startMockUpstream((req, res, body) => {
     if (body && (body.stream_options || body.reasoning_effort || body.max_tokens)) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -3269,8 +3336,8 @@ test('502 拒绝 reasoning_effort 时保留档位重试一次，不降档', asyn
       reasoning: { effort: 'medium' },
     });
     assert.equal(res.status, 502);
-    assert.equal(upstream.requests.length, 2, '不能先原样重发再兼容重发（那是 3 次）');
-    assert.equal(upstream.requests[1].body.reasoning_effort, 'medium');
+    assert.equal(upstream.requests.length, 1, '明确的推理档位错误不可重试');
+    assert.equal(upstream.requests[0].body.reasoning_effort, 'medium');
     assert.match(res.text, /unsupported reasoning_effort/);
   } finally {
     await ctx.gw.stop();

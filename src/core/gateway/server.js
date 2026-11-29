@@ -24,6 +24,7 @@
  *   `paths` 为签名兼容而接收，网关不直接落盘（日志走 log 回调与内存环形缓冲）。
  */
 const http = require('node:http');
+const { setTimeout: delay } = require('node:timers/promises');
 const { IMAGE_ROUTE } = require('../image-generation.js');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
@@ -66,6 +67,7 @@ const DEFAULT_HOST = '127.0.0.1';
 const REQUEST_TIMEOUT_MS = 15 * 60 * 1000; // 长思考模型可能要十几分钟
 const PROBE_TIMEOUT_MS = 5000;
 const UPSTREAM_TRANSIENT_RETRY_DELAY_MS = 250;
+const MAX_RETRY_DELAY_MS = 30000;
 
 /** 上游 400 且报错提到这些参数时，去掉可选参数重试一次（老中转的兼容姿势）。 */
 const COMPAT_TRIGGER = /stream_options|prompt_cache_key|cache_control|reasoning_effort|output_config|thinking|max_tokens|tool_choice|parallel_tool_calls|temperature|unknown|unsupported|not supported/i;
@@ -110,12 +112,22 @@ function estimateParsedOutput(parsed) {
   return parts.filter(Boolean).join('\n');
 }
 
-function isTransientUpstreamStatus(status) {
-  return status === 502 || status === 503 || status === 504;
+const PERMANENT_UPSTREAM_ERROR = /insufficient[_ ]quota|quota[_ ]exceeded|(?:billing|usage|quota)[_ ]hard[_ ]limit|invalid[_ ](?:api[_ ]key|request|parameter)|authentication[_ ]error|permission[_ ]denied|model[_ ]not[_ ]found|unsupported|not supported|unknown (?:parameter|field|model)/i;
+const TEMPORARY_UPSTREAM_ERROR = /overload|rate[_ -]?limit|server[_ ]error|internal[_ ](?:server[_ ])?error|service[_ ]unavailable|temporarily unavailable|stream ended before|上游响应在 response\.completed 之前结束/i;
+const TEMPORARY_NETWORK_ERROR = /^(?:ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT))$/;
+
+function isTransientUpstreamError(error, status = 0) {
+  const detail = `${error?.code || error?.type || ''} ${error?.message || ''}`;
+  if (PERMANENT_UPSTREAM_ERROR.test(detail)) return false;
+  if (status) return [408, 429, 500, 502, 503, 504, 529].includes(status);
+  return TEMPORARY_UPSTREAM_ERROR.test(detail)
+    || TEMPORARY_NETWORK_ERROR.test(error?.cause?.code || error?.code || '');
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function retryAfterMs(value) {
+  if (!value) return 0;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : Math.max(0, Date.parse(value) - Date.now()) || 0;
 }
 
 function safeEqual(a, b) {
@@ -811,8 +823,6 @@ function createGateway(deps = {}) {
     const wantStream = protocol === 'responses' ? body.stream !== false : body.stream === true;
     body.stream = wantStream;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('上游响应超时')), requestTimeoutMs);
-    if (typeof timer.unref === 'function') timer.unref();
     let clientGone = false;
     let pipe = null;
     let stream = null;
@@ -868,6 +878,7 @@ function createGateway(deps = {}) {
 
     let finalLogged = false;
     let retryKind = 'none';
+    let retryCount = 0;
     let upstreamStage = 'upstream-connect';
 
     // 所有已进入上游处理的请求都必须有且只有一条终结记录，避免统计漏项或重复计数。
@@ -882,6 +893,7 @@ function createGateway(deps = {}) {
         ...baseLog,
         ...entry,
         retryKind,
+        ...(retryCount ? { retryCount } : {}),
         ...(sentEffort !== undefined ? { reasoningEffort: sentEffort } : {}),
         ...(requestedEffort ? { reasoningEffortRequested: requestedEffort } : {}),
         ...(speed ? { speed } : {}),
@@ -971,11 +983,19 @@ function createGateway(deps = {}) {
       });
     };
 
-    try {
+    let compat = false;
+    const canRetry = !diagnosticProbe && !provider.remote && !isWeixinGatewayRequest(req);
+    const upstreamParams = { provider, modelId: route.modelId, body, stream: wantStream, userAgent };
+    const startSse = () => { if (!res.headersSent && !res.destroyed) writeSseHeaders(res); };
+    const retry = (message, status, retryAfter) => Object.assign(new Error(message), {
+      retryUpstream: true, upstreamStatus: status, retryAfter,
+    });
+    const runAttempt = async (signal) => {
+      upstreamStage = 'upstream-connect';
       const firstAttempt = await callUpstream(
         adapter,
-        { provider, modelId: route.modelId, body, stream: wantStream, compat: false, userAgent },
-        controller.signal,
+        { ...upstreamParams, compat },
+        signal,
       );
       upstreamStage = 'upstream-response';
       let upstream = firstAttempt.upstream;
@@ -984,21 +1004,20 @@ function createGateway(deps = {}) {
 
       if (!upstream.ok) {
         const firstText = await readBodyText(upstream);
-        // 两条互斥的重试路径：
-        //   参数不兼容 -> 去掉网关注入的可选参数重发（只对非透传有意义）；
-        //   瞬时错误   -> 原样重发一次（502/503/504；上游抖动很常见）。
-        // 判据必须先看报错文本：502 里报 "unsupported reasoning_effort" 属于前者，
-        // 原样重发只会再失败一次。
+        const message = extractErrorMessage(firstText, `上游返回 HTTP ${upstream.status}`);
+        let code;
+        try { const error = JSON.parse(firstText)?.error; code = error?.code || error?.type; } catch { /* Not JSON. */ }
         const effortRequested = typeof body.reasoning?.effort === 'string';
         const effortRejected = effortRequested && /output_config|thinking|effort/i.test(firstText);
-        const paramIssue = !diagnosticProbe && !effortRejected
+        const paramIssue = !compat && !diagnosticProbe && !effortRejected
           && !adapter.passthrough
           && isCompatRetryableStatus(upstream.status)
-          && COMPAT_TRIGGER.test(firstText);
-        const transientIssue = !diagnosticProbe && !paramIssue && isTransientUpstreamStatus(upstream.status);
+          && COMPAT_TRIGGER.test(firstText)
+          && !TEMPORARY_UPSTREAM_ERROR.test(`${code || ''} ${message}`);
 
         if (paramIssue) {
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
+          compat = message;
           retryKind = 'compat';
           logEntry({
             level: 'warn',
@@ -1009,58 +1028,44 @@ function createGateway(deps = {}) {
           upstreamStage = 'upstream-connect';
           const compatAttempt = await callUpstream(
             adapter,
-            { provider, modelId: route.modelId, body, stream: wantStream, compat: extractErrorMessage(firstText, ''), userAgent },
-            controller.signal,
+            { ...upstreamParams, compat },
+            signal,
           );
           upstreamStage = 'upstream-response';
           upstream = compatAttempt.upstream;
           built = compatAttempt.built;
           if (!upstream.ok) {
             const text = await readBodyText(upstream);
+            const message = extractErrorMessage(text, `上游返回 HTTP ${upstream.status}`);
+            let code;
+            try { const error = JSON.parse(text)?.error; code = error?.code || error?.type; } catch { /* Not JSON. */ }
+            if (canRetry && isTransientUpstreamError({ message, code }, upstream.status)) {
+              throw retry(message, upstream.status, upstream.headers?.get('retry-after'));
+            }
             throw Object.assign(
-              new Error(extractErrorMessage(text, `上游返回 HTTP ${upstream.status}`)),
+              new Error(message),
               { upstreamStatus: upstream.status, upstreamText: text },
             );
           }
-        } else if (transientIssue) {
-          logEntry({
-            level: 'warn',
-            msg: `上游临时错误，短暂重试一次: HTTP ${upstream.status} ${extractErrorMessage(firstText, '')}`.trim(),
-            ...baseLog,
-            status: upstream.status,
-          });
-          await sleep(UPSTREAM_TRANSIENT_RETRY_DELAY_MS);
-          controller.signal.throwIfAborted();
-          retryKind = 'transient';
-          upstreamStage = 'upstream-connect';
-          const retryAttempt = await callUpstream(
-            adapter,
-            { provider, modelId: route.modelId, body, stream: wantStream, compat: false, userAgent },
-            controller.signal,
-          );
-          upstreamStage = 'upstream-response';
-          upstream = retryAttempt.upstream;
-          built = retryAttempt.built;
-          if (!upstream.ok) {
-            const retryText = await readBodyText(upstream);
-            throw Object.assign(
-              new Error(extractErrorMessage(retryText, `上游返回 HTTP ${upstream.status}`)),
-              { upstreamStatus: upstream.status, upstreamText: retryText },
-            );
-          }
+        } else if (canRetry && !effortRejected && isTransientUpstreamError({ message, code }, upstream.status)) {
+          throw retry(message, upstream.status, upstream.headers?.get('retry-after'));
         } else {
           throw Object.assign(
-            new Error(extractErrorMessage(firstText, `上游返回 HTTP ${upstream.status}`)),
+            new Error(message),
             { upstreamStatus: upstream.status, upstreamText: firstText },
           );
         }
       }
 
       if (!wantStream) {
-        const json = await upstream.json().catch(() => null);
+        const json = await upstream.json();
         if (!json) throw new Error('上游返回的不是 JSON');
-        if (json.error) {
-          throw Object.assign(new Error(extractErrorMessage(JSON.stringify(json), '上游返回错误')), {
+        if (json.error || json.status === 'failed') {
+          const message = extractErrorMessage(JSON.stringify(json), '上游返回错误');
+          if (canRetry && isTransientUpstreamError({ message, code: json.error?.code, type: json.error?.type })) {
+            throw retry(message, 502, upstream.headers?.get('retry-after'));
+          }
+          throw Object.assign(new Error(message), {
             upstreamStatus: 502,
           });
         }
@@ -1106,20 +1111,24 @@ function createGateway(deps = {}) {
         return entry;
       }
 
-      writeSseHeaders(res);
+      upstreamStage = 'upstream-stream';
       // 透传模式：上游报文逐字节转发，不做内部事件重建（见 adapters/responses.js）；
       // pipe 只收集日志要用的信息（usage / responseId / 失败事件 / 工具调用数）。
       pipe = adapter.passthrough
         ? { usage: null, outputText: '', estimateText: '', responseId: null, events: 0, completed: false, terminal: false, failed: null, toolCalls: 0, firstOutputAt: null, firstTextAt: null }
         : null;
       stream = adapter.passthrough ? null : createOutputStream(protocol, res, { model: slug, ...outputOptions }) || new ResponsesStream({ res, model: slug });
-      if (stream) stream.start();
+      const startStream = () => { if (!res.headersSent && !res.destroyed) { startSse(); stream.start(); } };
       try {
         let finishReason = null;
         if (adapter.passthrough) {
-          await pipeResponsesSse(upstream, res, pipe);
+          await pipeResponsesSse(upstream, res, pipe, canRetry ? isTransientUpstreamError : null, startSse);
+          if (pipe.retryablePrefix && !clientGone && !res.headersSent) {
+            throw retry(pipe.failed?.message || '上游响应在 response.completed 之前结束', 502, upstream.headers?.get('retry-after'));
+          }
         } else {
           for await (const event of adapter.translate(upstream)) {
+            if (event.type !== 'usage') startStream();
             switch (event.type) {
               case 'text':
                 if (firstOutputAt == null) firstOutputAt = performance.now();
@@ -1179,6 +1188,7 @@ function createGateway(deps = {}) {
             return;
           }
           if (!pipe.completed) {
+            startSse();
             const message = '上游响应在 response.completed 之前结束';
             logFinal({
               level: 'error',
@@ -1208,6 +1218,7 @@ function createGateway(deps = {}) {
         }
         observed.hasToolCalls = sawToolCall;
         observed.text = stream.text;
+        startStream();
         stream.complete({ requestBody: body, finishReason });
         logFinal({
           level: 'info',
@@ -1221,6 +1232,7 @@ function createGateway(deps = {}) {
           firstTextMs: firstTextAt != null ? firstTextAt - startedMono : undefined,
         });
       } catch (err) {
+        if (canRetry && !res.headersSent && (err.retryUpstream || signal.aborted || isTransientUpstreamError(err))) throw err;
         err.message = redactDiagnostic(err.message, [provider]);
         if (clientGone) {
           finalizeClientGone();
@@ -1235,10 +1247,48 @@ function createGateway(deps = {}) {
           ...partialUsage(),
         });
         if (adapter.passthrough) {
+          startSse();
           sendResponsesFailure(res, { responseId: pipe && pipe.responseId, message: err.message });
         } else {
+          startStream();
           stream.fail(err.message);
         }
+      }
+    };
+
+    try {
+      for (;;) {
+        controller.signal.throwIfAborted();
+        const attempt = new AbortController();
+        const timer = setTimeout(() => attempt.abort(new Error('上游响应超时')), requestTimeoutMs);
+        timer.unref();
+        let retryError;
+        try {
+          await runAttempt(AbortSignal.any([controller.signal, attempt.signal]));
+          break;
+        } catch (err) {
+          if (!canRetry || controller.signal.aborted || res.headersSent
+            || !(err.retryUpstream || attempt.signal.aborted || (!err.upstreamStatus && isTransientUpstreamError(err)))) throw err;
+          retryError = attempt.signal.aborted ? attempt.signal.reason : err;
+        } finally {
+          clearTimeout(timer);
+          if (retryError && pipe) pipe = null;
+          if (retryError) attempt.abort();
+        }
+        stream = null;
+        const backoff = Math.min(MAX_RETRY_DELAY_MS, UPSTREAM_TRANSIENT_RETRY_DELAY_MS * 2 ** retryCount);
+        const waitMs = Math.max(backoff, retryAfterMs(retryError.retryAfter));
+        logEntry({ level: 'warn', ...baseLog, status: retryError.upstreamStatus || 502,
+          msg: `上游临时错误，${Math.round(waitMs)}ms 后重试（第 ${retryCount + 1} 次）: ${retryError.message}` });
+        // Delay in chunks to stay within Node's timer range for large Retry-After values.
+        let remaining = waitMs;
+        while (remaining > 0) {
+          const interval = Math.min(remaining, MAX_RETRY_DELAY_MS);
+          await delay(interval, undefined, { signal: controller.signal });
+          remaining -= interval;
+        }
+        retryKind = 'transient';
+        retryCount += 1;
       }
     } catch (err) {
       err.message = redactDiagnostic(err.message, [provider]);
@@ -1256,7 +1306,6 @@ function createGateway(deps = {}) {
       });
       if (!res.headersSent) sendProtocolError(status, err.message, status < 500 ? 'invalid_request_error' : 'api_error');
     } finally {
-      clearTimeout(timer);
       res.removeListener('close', onClose);
       if (observeTask && typeof taskObserver.requestFinished === 'function') {
         try { taskObserver.requestFinished({ requestId: baseLog.requestId }); } catch { /* ignore */ }

@@ -856,14 +856,15 @@ async function readBodyText(upstream, limit = 64 * 1024) {
  *          firstOutputAt: number|null, firstTextAt: number|null}} out 调用方创建的结果袋；中途抛错时
  *   调用方仍能读到已解析到的字段（sendResponsesFailure 要用 responseId）
  */
-async function pipeResponsesSse(upstream, res, out) {
+async function pipeResponsesSse(upstream, res, out, shouldRetry = null, startSse = () => {}) {
   // 客户端断开后 res.write 会异步派发 'error'；没有监听器就是 unhandled error。
   // 这里挂一个空监听并把写入包起来，让转发循环能干净地停下来。
-  res.on('error', () => {});
+  if (!res.listenerCount?.('error')) res.on('error', () => {});
   const writable = () => !res.destroyed && !res.writableEnded;
   const write = (chunk) => {
     if (!writable()) return false;
     try {
+      startSse();
       res.write(chunk);
       return true;
     } catch {
@@ -889,6 +890,17 @@ async function pipeResponsesSse(upstream, res, out) {
   let buffer = '';
   let eventName = null;
   let dataLines = [];
+  // Keep the original bytes until the stream emits something we cannot replay.
+  let pending = shouldRetry ? [] : null;
+  let pendingBytes = 0;
+  let outputStarted = false;
+  const flushPending = () => {
+    if (!pending) return;
+    for (const chunk of pending) {
+      if (!write(chunk)) break;
+    }
+    pending = null;
+  };
   const handleFrame = () => {
     const data = dataLines.join('\n');
     dataLines = [];
@@ -899,10 +911,18 @@ async function pipeResponsesSse(upstream, res, out) {
     try {
       json = JSON.parse(data);
     } catch {
+      outputStarted = true;
       return; // [DONE] 等非 JSON 载荷
     }
     out.events += 1;
     const type = json?.type || evt;
+    const prefix = type === 'response.created' || type === 'response.in_progress' || type === 'ping'
+      || (type === 'response.output_item.added'
+        && (json?.item?.type === 'message' || json?.item?.type === 'reasoning')
+        && !json.item.encrypted_content && !json.item.content?.length && !json.item.summary?.length)
+      || ((type === 'response.content_part.added' || type === 'response.reasoning_summary_part.added')
+        && !json?.part?.text && !json?.part?.refusal && ['output_text', 'summary_text', 'refusal'].includes(json?.part?.type));
+    if (!prefix && type !== 'response.failed' && type !== 'error') outputStarted = true;
     const textDelta = type === 'response.output_text.delta'
       && typeof json?.delta === 'string' && json.delta;
     const textDone = type === 'response.output_text.done'
@@ -936,10 +956,11 @@ async function pipeResponsesSse(upstream, res, out) {
       out.toolCalls = countLoopToolItems(json?.response?.output);
     } else if (type === 'response.failed') {
       const err = json?.response?.error;
-      out.failed = { message: (err && err.message) || '上游返回 response.failed' };
+      out.failed = { message: (err && err.message) || '上游返回 response.failed', ...(err?.code ? { code: err.code } : {}) };
       out.terminal = true;
     } else if (type === 'error') {
-      out.failed = { message: json?.message || '上游返回 error 事件' };
+      out.failed = { message: json?.message || json?.error?.message || '上游返回 error 事件',
+        ...((json?.code || json?.error?.code) ? { code: json.code || json.error.code } : {}) };
       out.terminal = true;
     }
   };
@@ -958,7 +979,12 @@ async function pipeResponsesSse(upstream, res, out) {
   };
   for await (const chunk of upstream.body) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    const delivered = write(buf);
+    if (pending && pendingBytes + buf.length > 256 * 1024) flushPending();
+    const delivered = pending ? writable() : write(buf);
+    if (pending) {
+      pending.push(buf);
+      pendingBytes += buf.length;
+    }
     buffer += decoder.decode(buf, { stream: true });
     let index;
     while ((index = buffer.indexOf('\n')) !== -1) {
@@ -967,6 +993,7 @@ async function pipeResponsesSse(upstream, res, out) {
       // 终点帧已经完整转发，上游后续是否保持连接与客户端无关。
       if (out.terminal) break;
     }
+    if (pending && (outputStarted || (out.failed && !shouldRetry(out.failed)))) flushPending();
     if (out.terminal) break;
     // 客户端已断开时不再继续读；但刚拿到的这一块仍要解析，
     // 否则同一块里的 response.completed 会被漏掉并误记成 499。
@@ -982,6 +1009,11 @@ async function pipeResponsesSse(upstream, res, out) {
     if (buffer) handleLine(buffer); // 尾帧可能没有结束空行
     handleFrame();
   }
+  if (pending && !outputStarted && (!out.terminal || (out.failed && shouldRetry(out.failed)))) {
+    out.retryablePrefix = true;
+    return;
+  }
+  flushPending();
 }
 
 /** 从原生 Responses 完成响应中提取可用于 usage 兜底估算的文本。 */
