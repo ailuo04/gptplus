@@ -3019,15 +3019,28 @@ test('gateway: Responses 连续 HTTP 502 后持续重试并成功', async () => 
 test('gateway: Responses 首段前连续过载，丢弃失败流且持续重试', async () => {
   let hits = 0;
   const frame = (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-  const success = frame({ type: 'response.completed', response: { id: 'resp_good', output: [] } });
+  const reasoning = { id: 'rs_1', type: 'reasoning', summary: [], encrypted_content: 'opaque-reasoning' };
+  const success = [
+    { type: 'response.created', response: { id: 'resp_good' } },
+    { type: 'response.output_item.done', item: reasoning },
+    { type: 'response.output_text.delta', delta: 'recovered' },
+    { type: 'response.completed', response: { id: 'resp_good', output: [] } },
+  ].map(frame).join('');
   const upstream = await startMockUpstream((req, res) => {
     const id = `resp_overload_${++hits}`;
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     if (hits > 3) return res.end(success);
     res.write(frame({ type: 'response.created', response: { id } }));
-    res.end(frame({ type: 'response.failed', response: { id, error: { message: 'The model is overloaded' } } }));
+    res.write(frame({ type: 'response.in_progress', response: { id } }));
+    res.write(frame([
+      { type: 'response.output_item.added', item: reasoning },
+      { type: 'response.output_item.done', item: reasoning },
+      { type: 'response.reasoning_summary_text.done', text: '' },
+    ][hits - 1]));
+    res.end(frame({ type: 'response.failed', response: { id, error: { message: 'Our servers are currently overloaded. Please try again later.' } } }));
   });
-  const ctx = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }] });
+  const logs = [];
+  const ctx = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, api: 'responses', baseUrl: `${upstream.url}/v1` }], logs });
   try {
     const res = await postJson(`http://127.0.0.1:${ctx.port}/v1/responses`, {
       model: 'p_ab12cd__gpt-6.1-sol', input: 'hi', stream: true,
@@ -3035,6 +3048,7 @@ test('gateway: Responses 首段前连续过载，丢弃失败流且持续重试'
     assert.equal(res.status, 200);
     assert.equal(res.text, success);
     assert.equal(hits, 4);
+    assert.deepEqual(logs.filter(entry => entry.final).map(entry => [entry.status, entry.retryCount]), [[200, 3]]);
   } finally {
     await ctx.gw.stop();
     await upstream.close();

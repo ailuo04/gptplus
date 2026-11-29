@@ -916,12 +916,17 @@ async function pipeResponsesSse(upstream, res, out, shouldRetry = null, startSse
     }
     out.events += 1;
     const type = json?.type || evt;
-    const prefix = type === 'response.created' || type === 'response.in_progress' || type === 'ping'
-      || (type === 'response.output_item.added'
+    // Opaque reasoning metadata can be dropped with an unsuccessful attempt.
+    // Commit on real content, a tool item, or an event we cannot safely classify.
+    const prefix = type === 'response.created' || type === 'response.in_progress' || type === 'response.queued' || type === 'ping'
+      || ((type === 'response.output_item.added' || type === 'response.output_item.done')
         && (json?.item?.type === 'message' || json?.item?.type === 'reasoning')
-        && !json.item.encrypted_content && !json.item.content?.length && !json.item.summary?.length)
-      || ((type === 'response.content_part.added' || type === 'response.reasoning_summary_part.added')
-        && !json?.part?.text && !json?.part?.refusal && ['output_text', 'summary_text', 'refusal'].includes(json?.part?.type));
+        && !json.item.content?.length && (json.item.summary == null || (Array.isArray(json.item.summary)
+          && json.item.summary.every(part => part?.type === 'summary_text' && part.text === ''))))
+      || (/^response\.(?:content_part|reasoning_summary_part)\.(?:added|done)$/.test(type)
+        && !json?.part?.text && !json?.part?.refusal && ['output_text', 'summary_text', 'refusal'].includes(json?.part?.type))
+      || (/^response\.(?:output_text|reasoning_summary_text|reasoning_text|refusal)\.(?:delta|done)$/.test(type)
+        && !json?.delta && !json?.text && !json?.refusal);
     if (!prefix && type !== 'response.failed' && type !== 'error') outputStarted = true;
     const textDelta = type === 'response.output_text.delta'
       && typeof json?.delta === 'string' && json.delta;
