@@ -508,11 +508,11 @@ function createWindow() {
             const client = ${JSON.stringify(smokeView)};
             if (['codex', 'antigravity', 'orca'].includes(client)) {
               document.querySelector('[data-view="clients"]')?.click();
-              const picker = document.querySelector('#client-picker select');
-              if (!picker) return 'not-found';
-              picker.value = client;
-              picker.dispatchEvent(new Event('change'));
-              return 'client-picker';
+              const tab = Array.from(document.querySelectorAll('#client-picker [data-client-tab]'))
+                .find((item) => item.dataset.clientTab === client);
+              if (!tab) return 'not-found';
+              tab.click();
+              return 'client-tab';
             }
             const nav = Array.from(document.querySelectorAll('nav button, nav a, aside button'));
             const hit = nav.find((b) => (b.textContent || '').includes(${JSON.stringify(smokeView)}));

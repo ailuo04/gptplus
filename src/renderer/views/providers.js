@@ -2,6 +2,8 @@
 //
 // 安全：所有用户/接口字符串都经 textContent（el 的 text）或 setAttribute 进入 DOM。
 
+import { CLIENT_NAMES, CLIENT_ORDER, normalizeClientList, providerHasClient } from './client-ui.js';
+
 const API_LABELS = { openai: 'OpenAI 兼容', responses: 'Responses 透传', anthropic: 'Anthropic' };
 const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -11,7 +13,9 @@ const viewState = {
   probe: {},
   revealed: {},
   toggling: {},
+  scoping: {},
   selected: {},
+  clientFilter: 'all',
 };
 
 let providerDropGuardInstalled = false;
@@ -122,7 +126,13 @@ export function renderProviders(root, ctx, actions) {
     el('button', {
       class: 'btn btn-primary',
       type: 'button',
-      on: { click: () => openProviderForm(ctx, null) },
+      on: {
+        click: () => openProviderForm(
+          ctx,
+          null,
+          viewState.clientFilter !== 'all' ? { defaultClients: [viewState.clientFilter] } : {},
+        ),
+      },
     }, [icon('plus', 13), el('span', { text: '添加提供商' })]),
   );
 
@@ -131,15 +141,49 @@ export function renderProviders(root, ctx, actions) {
     return;
   }
 
-  // ---- 概览条 ----
-  const modelTotal = providers.reduce((n, p) => n + (p.models || []).length, 0);
-  const modelOn = providers.reduce(
+  // ---- 概览与客户端筛选条 ----
+  const activeFilter = viewState.clientFilter !== 'all' && Object.hasOwn(CLIENT_NAMES, viewState.clientFilter)
+    ? viewState.clientFilter
+    : 'all';
+  const visibleProviders = activeFilter === 'all'
+    ? providers
+    : providers.filter((p) => providerHasClient(p, activeFilter));
+
+  const modelTotal = visibleProviders.reduce((n, p) => n + (p.models || []).length, 0);
+  const modelOn = visibleProviders.reduce(
     (n, p) => n + (p.models || []).filter((m) => m.enabled !== false).length,
     0,
   );
   const injecting = !!(state.status && state.status.inject && state.status.inject.enabled);
+
+  const filterBar = el('div', {
+    class: 'client-filter-bar',
+    attrs: { role: 'group', 'aria-label': '按客户端筛选提供商' },
+  }, [
+    { id: 'all', label: '全部', count: providers.length },
+    ...CLIENT_ORDER.map((clientId) => ({
+      id: clientId,
+      label: CLIENT_NAMES[clientId],
+      count: providers.filter((p) => providerHasClient(p, clientId)).length,
+    })),
+  ].map((item) => el('button', {
+    class: `client-filter-pill${item.id !== 'all' ? ` client-${item.id}` : ''}${activeFilter === item.id ? ' is-active' : ''}`,
+    type: 'button',
+    attrs: { 'aria-pressed': activeFilter === item.id ? 'true' : 'false' },
+    on: {
+      click: () => {
+        viewState.clientFilter = item.id;
+        ctx.renderCurrent(true, { preserveScrollTop: true });
+      },
+    },
+  }, [
+    el('span', { text: item.label }),
+    el('span', { class: 'client-filter-count', text: String(item.count) }),
+  ])));
+
   const quota = el('div', { class: 'toolbar toolbar-sticky' }, [
-    el('span', { class: 'muted', text: `共 ${providers.length} 个提供商` }),
+    filterBar,
+    el('span', { class: 'muted', text: `共 ${visibleProviders.length} 个提供商` }),
     el('span', { class: 'flow-sep', text: '·' }),
     el('span', { class: 'muted', text: `${modelTotal} 个模型（${modelOn} 个已启用）` }),
     el('span', {
@@ -155,8 +199,34 @@ export function renderProviders(root, ctx, actions) {
     }, [icon('download', 13), el('span', { text: `导出选中（${selectedProviderIds().length}）` })]),
   ]);
 
-  const grid = el('div', { class: 'grid' }, providers.map((p) => providerCard(ctx, p)));
-  root.replaceChildren(transferZone(ctx), quota, grid);
+  const contentNode = visibleProviders.length
+    ? el('div', { class: 'grid' }, visibleProviders.map((p) => providerCard(ctx, p)))
+    : el('div', { class: 'empty' }, [
+        el('div', { class: 'empty-glyph' }, [icon('plug', 20)]),
+        el('div', { class: 'empty-title', text: `${CLIENT_NAMES[activeFilter]} 还没有绑定提供商` }),
+        el('div', {
+          class: 'empty-text',
+          text: `可点击下方按钮新建仅服务于 ${CLIENT_NAMES[activeFilter]} 的专属提供商，或切换到「全部」在任意提供商卡片上点亮 ${CLIENT_NAMES[activeFilter]}。`,
+        }),
+        el('div', { class: 'empty-actions' }, [
+          el('button', {
+            class: 'btn btn-primary',
+            type: 'button',
+            on: { click: () => openProviderForm(ctx, null, { defaultClients: [activeFilter] }) },
+          }, [icon('plus', 13), el('span', { text: `新增 ${CLIENT_NAMES[activeFilter]} 专属提供商` })]),
+          el('button', {
+            class: 'btn btn-ghost',
+            type: 'button',
+            on: {
+              click: () => {
+                viewState.clientFilter = 'all';
+                ctx.renderCurrent(true, { preserveScrollTop: true });
+              },
+            },
+          }, [el('span', { text: '查看全部提供商' })]),
+        ]),
+      ]);
+  root.replaceChildren(transferZone(ctx), quota, contentNode);
 }
 
 function selectedProviderIds() {
@@ -342,6 +412,32 @@ function providerCard(ctx, p) {
     }),
   ]);
 
+  // 适用客户端分区开关（独立绑定到不同客户端）
+  const assignedClients = normalizeClientList(p.clients, true);
+  const clientScopeRow = el('div', { class: 'pcard-clients' }, [
+    el('span', { class: 'pcard-clients-label', text: '适用客户端' }),
+    el('div', { class: 'pcard-clients-pills', attrs: { role: 'group', 'aria-label': `${p.name || '提供商'} 适用客户端` } },
+      CLIENT_ORDER.map((clientId) => {
+        const active = assignedClients.includes(clientId);
+        return el('button', {
+          class: `client-scope-pill client-${clientId}${active ? ' is-on' : ' is-off'}`,
+          type: 'button',
+          disabled: viewState.scoping[p.id] ? true : null,
+          title: active
+            ? `已分配给 ${CLIENT_NAMES[clientId]} · 点击从该客户端移出`
+            : `未分配给 ${CLIENT_NAMES[clientId]} · 点击接入该客户端`,
+          attrs: {
+            'aria-pressed': active ? 'true' : 'false',
+            'aria-label': `${p.name || '提供商'} 适用客户端 ${CLIENT_NAMES[clientId]}`,
+          },
+          on: { click: () => void toggleProviderClientScope(ctx, p, clientId) },
+        }, [
+          el('span', { class: 'client-scope-dot', attrs: { 'aria-hidden': 'true' } }),
+          el('span', { text: CLIENT_NAMES[clientId] }),
+        ]);
+      })),
+  ]);
+
   // 模型预览
   const preview = models.slice(0, 4).map((m) =>
     el('span', {
@@ -386,6 +482,7 @@ function providerCard(ctx, p) {
   return el('article', { class: 'card pcard' + (isOn ? '' : ' is-off') }, [
     head,
     chips,
+    clientScopeRow,
     kv,
     modelMini,
     foot,
@@ -979,6 +1076,37 @@ function probeResult(ctx, p, probe) {
   ]);
 }
 
+async function toggleProviderClientScope(ctx, p, clientId) {
+  if (viewState.scoping[p.id]) return;
+  const current = normalizeClientList(p.clients, true);
+  const active = current.includes(clientId);
+  const next = active
+    ? current.filter((id) => id !== clientId)
+    : normalizeClientList([...current, clientId], false);
+  viewState.scoping[p.id] = true;
+  try {
+    const res = await ctx.api.setProviderClients({ providerId: p.id, clients: next });
+    if (res && typeof res === 'object') {
+      if (Array.isArray(res.providers)) ctx.state.providers = res.providers;
+      if (Array.isArray(res.models)) ctx.state.models = res.models;
+      if (res.status && typeof res.status === 'object') ctx.state.status = res.status;
+    }
+    if (clientId === 'codex') markRelaunchIfInjected(ctx);
+    ctx.toast(
+      active
+        ? `已将「${p.name}」移出 ${CLIENT_NAMES[clientId]}`
+        : `已将「${p.name}」接入 ${CLIENT_NAMES[clientId]}`,
+      'ok',
+    );
+    ctx.renderChrome?.();
+    ctx.renderCurrent(true, { preserveScrollTop: true });
+  } catch (err) {
+    ctx.toastError(err, '更新适用客户端失败');
+  } finally {
+    viewState.scoping[p.id] = false;
+  }
+}
+
 async function toggleProvider(ctx, p) {
   if (viewState.toggling[p.id]) return;
   viewState.toggling[p.id] = true;
@@ -1343,11 +1471,17 @@ export function closeProviderForm() {
  * 打开提供商编辑表单（providerId 为空表示新建）。
  * @param {any} ctx
  * @param {string|null} providerId
+ * @param {{ defaultClients?: string[] }} [options]
  */
-export function openProviderForm(ctx, providerId = null) {
+export function openProviderForm(ctx, providerId = null, options = {}) {
   const { el, icon } = ctx;
   activeCtx = ctx;
   const existing = providerId ? (ctx.state.providers || []).find((p) => p.id === providerId) : null;
+  const initialClients = existing
+    ? normalizeClientList(existing.clients, true)
+    : (Array.isArray(options?.defaultClients) && options.defaultClients.length
+        ? normalizeClientList(options.defaultClients, false)
+        : [...CLIENT_ORDER]);
 
   const draft = {
     id: existing ? existing.id : null,
@@ -1357,6 +1491,7 @@ export function openProviderForm(ctx, providerId = null) {
     api: existing && (existing.api === 'openai' || existing.api === 'anthropic' || existing.api === 'responses')
       ? existing.api
       : 'responses',
+    clients: initialClients,
     enabled: existing ? existing.enabled !== false : true,
     headers: Object.entries((existing && existing.headers) || {}).map(([key, value]) => ({ key, value })),
     models: ((existing && existing.models) || []).map((m) => ({
@@ -1364,6 +1499,7 @@ export function openProviderForm(ctx, providerId = null) {
       label: m.label || m.id,
       enabled: m.enabled !== false,
       reasoning: !!m.reasoning,
+      ...(Array.isArray(m.clients) ? { clients: [...m.clients] } : {}),
     })),
     revealed: false,
     busy: false,
@@ -1450,6 +1586,41 @@ export function openProviderForm(ctx, providerId = null) {
       }, [el('span', { text: API_LABELS[value] })]),
     );
   }
+
+  // 适用客户端多选按钮组（不使用 input，保持表单输入框顺序稳定）
+  const clientSeg = el('div', {
+    class: 'pcard-clients-pills is-form',
+    attrs: { role: 'group', 'aria-label': '适用客户端' },
+  });
+  function syncClientSeg() {
+    clientSeg.replaceChildren(...CLIENT_ORDER.map((clientId) => {
+      const active = draft.clients.includes(clientId);
+      return el('button', {
+        class: `client-scope-pill client-${clientId}${active ? ' is-on' : ' is-off'}`,
+        type: 'button',
+        attrs: {
+          'aria-pressed': active ? 'true' : 'false',
+          'aria-label': `适用客户端 ${CLIENT_NAMES[clientId]}`,
+        },
+        on: {
+          click: () => {
+            if (active && draft.clients.length <= 1) {
+              ctx.toast('请至少保留一个适用客户端；若暂不使用可取消勾选底部「启用该提供商」', 'warn');
+              return;
+            }
+            draft.clients = active
+              ? draft.clients.filter((id) => id !== clientId)
+              : normalizeClientList([...draft.clients, clientId], false);
+            syncClientSeg();
+          },
+        },
+      }, [
+        el('span', { class: 'client-scope-dot', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { text: CLIENT_NAMES[clientId] }),
+      ]);
+    }));
+  }
+  syncClientSeg();
 
   // ---- 模型行 ----
   const rowsBox = el('div', { class: 'model-rows' });
@@ -1616,6 +1787,11 @@ export function openProviderForm(ctx, providerId = null) {
       el('label', { class: 'label', text: '接口协议' }),
       apiSeg,
       el('div', { class: 'hint', text: 'OpenAI 兼容走 /chat/completions 适配；Responses 透传要求上游原生支持 /v1/responses；Anthropic 走 Messages 适配' }),
+    ]),
+    el('div', { class: 'field' }, [
+      el('label', { class: 'label', text: '适用客户端' }),
+      clientSeg,
+      el('div', { class: 'hint', text: '勾选后该提供商及其模型仅分发至所选客户端，未勾选的客户端不会看到或调用它' }),
     ]),
     el('div', { class: 'field' }, [
       el('label', { class: 'label' }, [el('span', { text: 'Base URL' }), el('span', { class: 'req', text: '*' })]),
@@ -1824,6 +2000,7 @@ async function saveDraft(ctx, draft, refs, saveBtn, opts = {}) {
       label: String(m.label || '').trim() || id,
       enabled: m.enabled !== false,
       reasoning: !!m.reasoning,
+      ...(Array.isArray(m.clients) ? { clients: [...m.clients] } : {}),
       ...(m.isNew === true ? { isNew: true } : {}),
       ...(m.detected === false ? { detected: false } : {}),
       ...(Number.isFinite(Number(m.missingSince)) ? { missingSince: Number(m.missingSince) } : {}),
@@ -1848,6 +2025,7 @@ async function saveDraft(ctx, draft, refs, saveBtn, opts = {}) {
       baseUrl: String(draft.baseUrl).trim(),
       apiKey: draft.apiKey,
       api: draft.api,
+      clients: [...draft.clients],
       headers: { ...parsedHeaders.headers },
       // 传副本：保存之后还会继续拉取 /models 并修改 draft.models，别让已提交的载荷被后续改动带偏
       models: draft.models.map((m) => ({ ...m })),
@@ -1880,7 +2058,10 @@ async function saveDraft(ctx, draft, refs, saveBtn, opts = {}) {
     ctx.toast(`已保存「${name}」· ${modelCount} 个模型`, 'ok');
     ctx.logLocal('info', `提供商已保存：${name}（${modelCount} 个模型）`);
     ctx.closeProviderForm();
-    await ctx.reload('providers');
+    const reloadView = ['providers', 'models', 'home', 'codex', 'antigravity', 'orca'].includes(ctx.state?.view)
+      ? ctx.state.view
+      : 'providers';
+    await ctx.reload(reloadView);
     return { ok: true, saved };
   } catch (err) {
     ctx.toastError(err, '保存失败');

@@ -1,4 +1,4 @@
-import { clientButton, clientPanel, clientOverview, clientConfirm, backupPicker, clientPathBar } from './client-ui.js';
+import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
 
 const DOCUMENTS = ['GEMINI.md', 'AGENTS.md', 'hooks.json', 'mcp_config.json'];
 const drafts = new Map();
@@ -69,7 +69,9 @@ function configEditor(ctx, doc, key, options) {
 export function renderAntigravity(root, ctx, actions) {
   const { el, state } = ctx;
   const runtime = state.agyRuntime;
-  const enabled = state.status?.antigravity?.enabled;
+  const agyConfig = state.status?.antigravity || {};
+  const enabled = agyConfig.enabled;
+  const scopedModels = (state.models || []).filter((m) => m.enabled && modelHasClient(m, 'antigravity'));
   const alive = runtime?.running;
   const info = runtime?.error || (!runtime ? '尚未探测' : alive ? `PID ${runtime.pid} · ${runtime.gatewayMode ? '网关模式' : '官方模式'}` : '未由 gpt++ 启动');
   actions.replaceChildren(clientButton(ctx, '刷新', () => ctx.reload('antigravity'), { icon: 'refresh' }),
@@ -128,6 +130,7 @@ export function renderAntigravity(root, ctx, actions) {
       metrics: [
         { label: '会话状态', chip: { text: alive ? '运行中' : runtime?.installed === false ? '未安装' : runtime?.installed ? '就绪' : '未确认', tone: alive ? 'chip-ok' : runtime?.installed === false ? 'chip-warn' : '' }, value: info },
         { label: 'CLI 版本', value: runtime?.version ? `v${runtime.version}` : (runtime?.installed ? '已安装' : '—'), mono: !!runtime?.version },
+        { label: '专属分发模型', value: `${scopedModels.length} 个 · ${agyConfig.defaultModel || '自动顺位'}`, mono: !!agyConfig.defaultModel },
         { label: '下次启动路由', value: enabled ? '本地网关 (/antigravity)' : '官方直连 (不改登录态)' },
       ],
     }),
@@ -135,6 +138,10 @@ export function renderAntigravity(root, ctx, actions) {
       runtime?.executable ? clientPathBar(ctx, 'AGY.EXE', runtime.executable) : null,
       settings,
     ], { description: 'settings.json · 保留最近 10 份快照', trailing: modeSwitch }),
+    clientWorkbenchPanel(ctx, {
+      target: 'antigravity',
+      defaultModelSlug: agyConfig.defaultModel || '',
+    }),
     clientPanel(ctx, '工作区与规则', [el('div', { class: 'client-toolbar' }, [scopeSelect, docSelect,
       clientButton(ctx, '选择工作区', async () => {
         const selected = await ctx.api.pickAgyWorkspace();

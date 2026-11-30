@@ -1,4 +1,4 @@
-import { clientButton, clientPanel, clientOverview, clientConfirm, backupPicker, clientPathBar } from './client-ui.js';
+import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
 
 const viewState = { limitsDraft: null, limitsError: '', limitsBusy: false, pendingRestore: false, restoreBusy: false };
 
@@ -210,7 +210,7 @@ export function renderCodex(root, ctx, actions) {
   const codex = state.status?.codex || {};
   const modelLimits = state.modelLimits || state.status?.modelLimits || { contextWindow: 1_000_000, autoCompactTokenLimit: null };
   const doc = state.codexPreview;
-  const models = (state.models || []).filter((model) => model.enabled);
+  const models = (state.models || []).filter((model) => model.enabled && modelHasClient(model, 'codex'));
   const defaultModel = el('select', { class: 'input', value: inject.defaultModel || '', attrs: { 'aria-label': 'Codex 默认模型' } }, [
     el('option', { value: '', text: '使用清单第一个模型' }),
     ...models.map((model) => el('option', { value: model.slug, text: `${model.label || model.slug} · ${model.providerName}` })),
@@ -243,6 +243,11 @@ export function renderCodex(root, ctx, actions) {
     modelSettings(ctx, {
       modelLimits, inject, defaultModel, hasModels: models.length > 0,
       saveDefault: () => update({ defaultModel: defaultModel.value || null }),
+    }),
+    clientWorkbenchPanel(ctx, {
+      target: 'codex',
+      defaultModelSlug: inject.defaultModel || '',
+      onSaveDefaultModel: (slug) => update({ defaultModel: slug }),
     }),
     clientPanel(ctx, '配置文件与快照', [
       ...configPaths(ctx, { inject, codex }),

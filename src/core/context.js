@@ -17,7 +17,7 @@ const { createGateway } = require('./gateway/server.js');
 const { createSystemProxyFetch } = require('./system-proxy.js');
 const { createWeixinConnect } = require('./weixin-connect.js');
 const { createTaskMonitor } = require('./task-monitor.js');
-const { slugForProvider, orderModels, modelKey } = require('./model-utils.js');
+const { slugForProvider, orderModels, modelKey, normalizeClientIds, effectiveModelClients } = require('./model-utils.js');
 const { redactDiagnostic } = require('./redact.js');
 const { createRemoteProviders, createRemoteSync, remoteProviderId } = require('./peer-sharing.js');
 const { createPluginManager } = require('./plugin-manager.js');
@@ -155,9 +155,18 @@ async function createContext(opts = {}) {
     const out = [];
     const config = store.get();
     const providers = [...store.providers(), ...createRemoteProviders(config, { includeHidden: true })];
+    const activeChannels = {
+      codex: !!config.inject.enabled,
+      antigravity: !!config.antigravity.enabled,
+      orca: !!config.orca.enabled,
+    };
     for (const { provider: p, model: m } of orderModels(providers, store.get().modelOrder)) {
       const modelId = m.id;
       const remote = p.remote === true;
+      const providerClients = normalizeClientIds(p.clients);
+      const modelClients = Array.isArray(m.clients) ? normalizeClientIds(m.clients, []) : null;
+      const assignedClients = effectiveModelClients(p, m);
+      const enabled = m.hidden !== true && m.enabled !== false && p.enabled !== false;
       out.push({
         slug: slugForProvider(p, modelId, providers),
         providerId: p.id,
@@ -172,12 +181,14 @@ async function createContext(opts = {}) {
         isNew: m.isNew === true,
         hidden: remote && m.hidden === true,
         label: m.label || modelId,
-        enabled: m.hidden !== true && m.enabled !== false && p.enabled !== false,
+        enabled,
         reasoning: !!m.reasoning,
         providerEnabled: p.enabled !== false,
         orderKey: modelKey(p.id, modelId),
-        clients: m.hidden !== true && m.enabled !== false && p.enabled !== false
-          ? [config.inject.enabled && 'codex', config.antigravity.enabled && 'antigravity', config.orca.enabled && 'orca'].filter(Boolean) : [],
+        providerClients,
+        modelClients,
+        assignedClients,
+        clients: enabled ? assignedClients.filter((id) => activeChannels[id]) : [],
       });
     }
     return out;
@@ -186,15 +197,32 @@ async function createContext(opts = {}) {
   function status() {
     const cfg = store.get();
     const gw = gateway.getState();
+    const allModels = models();
+    const allProviders = [...cfg.providers, ...createRemoteProviders(cfg)];
+    const countModelsFor = (clientId) =>
+      allModels.filter((m) => m.enabled && m.assignedClients.includes(clientId)).length;
+    const countProvidersFor = (clientId) =>
+      allProviders.filter((p) => p.enabled !== false && (!Array.isArray(p.clients) || p.clients.includes(clientId))).length;
     return {
       appVersion,
       theme: cfg.theme,
       network: { proxyMode: cfg.network.proxyMode },
       providers: cfg.providers.length,
-      models: models().length,
+      models: allModels.length,
       // 真正会被写进模型清单的数量（提供商与模型都启用）；status.models 是总数，
       // 渲染层在还没拉到模型列表时要用这个，不能拿总数当「已注入 N 个模型」。
-      modelsEnabled: models().filter((m) => m.enabled).length,
+      modelsEnabled: countModelsFor('codex'),
+      modelsEnabledTotal: allModels.filter((m) => m.enabled).length,
+      clientModels: {
+        codex: countModelsFor('codex'),
+        antigravity: countModelsFor('antigravity'),
+        orca: countModelsFor('orca'),
+      },
+      clientProviders: {
+        codex: countProvidersFor('codex'),
+        antigravity: countProvidersFor('antigravity'),
+        orca: countProvidersFor('orca'),
+      },
       gateway: {
         enabled: !!cfg.gateway.enabled,
         running: !!gw.running,

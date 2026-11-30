@@ -3,7 +3,17 @@
  * 模型 slug 路由：新格式使用渠道名，旧 providerId 格式继续兼容。
  * 新 slug 只用于人类可读性，真正的上游路由仍然落到稳定 provider.id。
  */
-const { slugify, parseSlug, slugForProvider, slugPrefix, orderModels, modelIdOf } = require('../model-utils.js');
+const {
+  slugify,
+  parseSlug,
+  slugForProvider,
+  slugPrefix,
+  orderModels,
+  modelIdOf,
+  CLIENT_IDS,
+  effectiveModelClients,
+  isModelEnabledForClient,
+} = require('../model-utils.js');
 const { createRemoteProviders, parseSharedModelId } = require('../peer-sharing.js');
 
 /**
@@ -42,14 +52,17 @@ function createRouter({ store } = {}) {
     return providers().find((p) => p && p.id === id);
   };
 
-  function listModels() {
+  function listModels({ client } = {}) {
     const out = [];
     const list = providers();
     const configuredOrder = store?.get?.()?.modelOrder;
     for (const { provider, model } of orderModels(list, configuredOrder)) {
       const modelId = modelIdOf(model);
       if (!modelId) continue;
-      const enabled = provider.enabled !== false && (typeof model === 'string' || model.enabled !== false);
+      const clients = effectiveModelClients(provider, model);
+      const enabled = client
+        ? isModelEnabledForClient(provider, model, client)
+        : provider.enabled !== false && (typeof model === 'string' || model.enabled !== false);
       out.push({
         slug: slugForProvider(provider, modelId, list),
         providerId: provider.id,
@@ -57,6 +70,7 @@ function createRouter({ store } = {}) {
         modelId,
         label: (model && typeof model === 'object' && model.label) || modelId,
         enabled,
+        clients,
         reasoning: !!(model && typeof model === 'object' && model.reasoning),
       });
     }
@@ -72,7 +86,7 @@ function createRouter({ store } = {}) {
    * 解析新渠道名 slug，也兼容旧 providerId slug。
    * 未登记模型仍允许直通，只要左侧能定位到已存在的提供商。
    */
-  function resolve(slug) {
+  function resolve(slug, { client } = {}) {
     const raw = typeof slug === 'string' ? slug.trim() : slug == null ? '' : String(slug).trim();
     if (!raw) return { ok: false, slug: raw, reason: 'unknown model ' + raw, provider: null };
     const parsed = parseSlug(raw);
@@ -88,6 +102,11 @@ function createRouter({ store } = {}) {
     const modelId = parsed.modelId;
     const list = Array.isArray(provider.models) ? provider.models : [];
     const declared = list.find((m) => modelIdOf(m) === modelId) || null;
+    const clients = declared
+      ? effectiveModelClients(provider, declared)
+      : (Array.isArray(provider.clients) ? [...provider.clients] : [...CLIENT_IDS]);
+    const baseEnabled = provider.enabled !== false && (typeof declared === 'string' || !declared || declared.enabled !== false);
+    const enabled = client ? baseEnabled && clients.includes(client) : baseEnabled;
     return {
       ok: true,
       slug: raw,
@@ -97,7 +116,8 @@ function createRouter({ store } = {}) {
       modelId,
       model: declared,
       declared: !!declared,
-      enabled: provider.enabled !== false && (typeof declared === 'string' || !declared || declared.enabled !== false),
+      clients,
+      enabled,
     };
   }
 

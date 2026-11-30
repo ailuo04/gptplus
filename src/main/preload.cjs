@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('gptplus', {
   listProviders: () => invoke('gptplus:provider:list'),
   saveProvider: (input) => invoke('gptplus:provider:save', input),
   deleteProvider: (id) => invoke('gptplus:provider:delete', id),
+  setProviderClients: (patch) => invoke('gptplus:provider:clients:set', patch),
   exportProviderConfig: (input) => invoke('gptplus:provider:export', input),
   pickProviderImportFile: () => invoke('gptplus:provider:import:pick'),
   inspectProviderImport: (input) => invoke('gptplus:provider:import:inspect', input),
@@ -113,6 +114,8 @@ contextBridge.exposeInMainWorld('gptplus', {
   // 模型与网关
   listModels: () => invoke('gptplus:models:list'),
   setModelEnabled: (patch) => invoke('gptplus:model:enabled:set', patch),
+  setModelClients: (patch) => invoke('gptplus:model:clients:set', patch),
+  setClientDefaultModel: (patch) => invoke('gptplus:client:default-model:set', patch),
   deleteModel: (patch) => invoke('gptplus:model:delete', patch),
   moveModel: (patch) => invoke('gptplus:model:move', patch),
   reorderModels: (patch) => invoke('gptplus:model:reorder', patch),

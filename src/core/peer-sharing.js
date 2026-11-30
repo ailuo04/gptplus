@@ -54,6 +54,7 @@ function createRemoteProviders(config, { includeHidden = false } = {}) {
     return {
       id: remoteProviderId(source.id), name: source.name || '远端来源',
       enabled: true, remote: true,
+      clients: Array.isArray(source.clients) ? [...source.clients] : ['codex', 'antigravity', 'orca'],
       sourceId: source.id, connectionId: source.connectionId,
       baseUrl: connection && connection.baseUrl || '', apiKey: '', headers: {}, api: 'responses',
       remoteConnection: connection || null,

@@ -21,6 +21,7 @@ const MAX_SECURE_SECRET_BYTES = 1024 * 1024;
 
 const DEFAULT_PROXY_MODE = 'system';
 const { DEFAULT_SYNC_INTERVAL_MINUTES, MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES, randomPeerId } = require('./peer-sharing.js');
+const { normalizeClientIds } = require('./model-utils.js');
 
 function deepCopy(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -196,7 +197,7 @@ function normalizeRemoteSync(raw) {
       const modelKey = providerId + '::' + modelId;
       if (!providerId || !modelId || modelId.length > 256 || seen.has(modelKey)) continue;
       seen.add(modelKey);
-      models.push({
+      const remoteModel = {
         id: modelKey, providerId, modelId,
         providerName: String(model.providerName || providerId).slice(0, 128),
         label: String(model.label || modelId).slice(0, 512) || modelId,
@@ -206,12 +207,16 @@ function normalizeRemoteSync(raw) {
         addedAt: Number.isFinite(Number(model.addedAt)) ? Number(model.addedAt) : 0,
         lastDetectedAt: model.lastDetectedAt != null && Number.isFinite(Number(model.lastDetectedAt)) ? Number(model.lastDetectedAt) : null,
         missingSince: model.missingSince != null && Number.isFinite(Number(model.missingSince)) ? Number(model.missingSince) : null,
-      });
+      };
+      if (Array.isArray(model.clients)) remoteModel.clients = normalizeClientIds(model.clients, []);
+      models.push(remoteModel);
     }
     sources.push({ id, name: String(item.name || '远端来源').slice(0, 128),
       connectionId: typeof item.connectionId === 'string' ? item.connectionId : null,
       revision: String(item.revision || '').slice(0, 256),
-      lastSyncedAt: item.lastSyncedAt != null && Number.isFinite(Number(item.lastSyncedAt)) ? Number(item.lastSyncedAt) : null, models });
+      lastSyncedAt: item.lastSyncedAt != null && Number.isFinite(Number(item.lastSyncedAt)) ? Number(item.lastSyncedAt) : null,
+      clients: normalizeClientIds(item.clients),
+      models });
   }
   return { enabled: src.enabled === true, intervalMinutes, connections, sources };
 }
@@ -284,6 +289,7 @@ function normalizeProvider(raw, usedIds) {
       enabled: obj.enabled !== false,
       reasoning: obj.reasoning === true,
     };
+    if (Array.isArray(obj.clients)) normalizedModel.clients = normalizeClientIds(obj.clients, []);
     if (obj.isNew === true) normalizedModel.isNew = true;
     if (obj.detected === false) normalizedModel.detected = false;
     if (obj.missingSince != null && Number.isFinite(Number(obj.missingSince))) normalizedModel.missingSince = Number(obj.missingSince);
@@ -307,6 +313,7 @@ function normalizeProvider(raw, usedIds) {
     api: src.api === 'anthropic' || src.api === 'responses' ? src.api : 'openai',
     headers,
     enabled: src.enabled !== false,
+    clients: normalizeClientIds(src.clients),
     models,
   };
 }
@@ -357,11 +364,21 @@ function normalizeConfig(raw) {
           ? chatgpt.executablePath.trim()
           : null,
     },
-    antigravity: { enabled: src.antigravity?.enabled === true },
+    antigravity: {
+      enabled: src.antigravity?.enabled === true,
+      defaultModel:
+        typeof src.antigravity?.defaultModel === 'string' && src.antigravity.defaultModel.trim()
+          ? src.antigravity.defaultModel.trim()
+          : null,
+    },
     orca: {
       enabled: src.orca?.enabled === true,
       executablePath: typeof src.orca?.executablePath === 'string' ? src.orca.executablePath.trim() : '',
       defaultAgent: src.orca?.defaultAgent === 'antigravity' ? 'antigravity' : 'codex',
+      defaultModel:
+        typeof src.orca?.defaultModel === 'string' && src.orca.defaultModel.trim()
+          ? src.orca.defaultModel.trim()
+          : null,
     },
     startup: {
       target: normalizeStartupTarget(startup.target),

@@ -1359,6 +1359,51 @@ function makeApi(state, calls) {
       calls.push(['setInject', patch]);
       return state.status;
     },
+    setProviderClients: async ({ providerId, clients }) => {
+      calls.push(['setProviderClients', { providerId, clients }]);
+      state.providers = state.providers.map((p) => (p.id === providerId ? { ...p, clients: [...clients] } : p));
+      state.models = state.models.map((m) => {
+        if (m.providerId !== providerId) return m;
+        const modelClients = Array.isArray(m.modelClients) ? m.modelClients : clients;
+        return {
+          ...m,
+          providerClients: [...clients],
+          assignedClients: modelClients.filter((id) => clients.includes(id)),
+        };
+      });
+      return { providers: state.providers.slice(), models: state.models.slice(), status: state.status };
+    },
+    setModelClients: async ({ providerId, modelId, clients, ensureEnabled }) => {
+      calls.push(['setModelClients', { providerId, modelId, clients, ensureEnabled }]);
+      state.providers = state.providers.map((p) => {
+        if (p.id !== providerId) return p;
+        return {
+          ...p,
+          models: (p.models || []).map((m) => (m.id === modelId
+            ? { ...m, clients: [...clients], ...(ensureEnabled ? { enabled: true } : {}) }
+            : m)),
+        };
+      });
+      state.models = state.models.map((m) => {
+        if (!(m.providerId === providerId && m.modelId === modelId)) return m;
+        const providerClients = Array.isArray(m.providerClients) ? m.providerClients : ['codex', 'antigravity', 'orca'];
+        return {
+          ...m,
+          ...(ensureEnabled ? { enabled: true } : {}),
+          modelClients: [...clients],
+          assignedClients: clients.filter((id) => providerClients.includes(id)),
+        };
+      });
+      return { providers: state.providers.slice(), models: state.models.slice(), status: state.status };
+    },
+    setClientDefaultModel: async ({ client, model }) => {
+      calls.push(['setClientDefaultModel', { client, model }]);
+      state.status = {
+        ...state.status,
+        [client]: { ...(state.status?.[client] || {}), defaultModel: model || null },
+      };
+      return state.status;
+    },
     openCodexFolder: async () => {
       calls.push(['openCodexFolder']);
       return { ok: true };
@@ -1436,7 +1481,9 @@ function makeCtx(mod, state, log) {
     },
     closeModal: () => true,
     isModalOpen: () => false,
-    openProviderForm: (providerId) => calls.push(['openProviderForm', providerId ?? null]),
+    openProviderForm: (providerId, options) => calls.push(
+      options === undefined ? ['openProviderForm', providerId ?? null] : ['openProviderForm', providerId ?? null, options],
+    ),
     closeProviderForm: () => {},
     _calls: calls,
   };
@@ -1702,11 +1749,11 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     homeMod.renderHome(root, ctx, actions);
 
     const text = root.allText();
-    assert.match(text, /1 · 提供商/, '首屏必须有提供商节点');
-    assert.match(text, /2 · 本地网关/, '首屏必须有本地网关节点');
-    assert.match(text, /3A · Codex \/ ChatGPT/, '首屏必须有 Codex 客户端节点');
-    assert.match(text, /3B · Antigravity CLI/, '首屏必须有 Antigravity 客户端节点');
-    assert.match(text, /3C · Orca/, '首屏必须有 Orca 客户端节点');
+    assert.match(text, /1 · 提供商资源池/, '首屏必须有提供商资源池节点');
+    assert.match(text, /2 · 本地转发网关/, '首屏必须有本地转发网关节点');
+    assert.match(text, /Codex \/ ChatGPT/, '首屏必须有 Codex 客户端卡片');
+    assert.match(text, /Antigravity CLI/, '首屏必须有 Antigravity 客户端卡片');
+    assert.match(text, /Orca/, '首屏必须有 Orca 客户端卡片');
     assert.match(text, /2 个/, '提供商节点应显示真实数量');
     assert.match(text, /运行中 :18120/, '网关节点应显示运行状态与端口');
     assert.match(text, /127\.0\.0\.1:18120/, '网关节点应显示本地地址');
@@ -2272,6 +2319,7 @@ test('三个客户端先展示连接总览，再显示本机设置及专属功�
       module[render](root, ctx, actions);
       const headings = root.children.map((panel) => panel.findTag('h2')[0]?.textContent);
       assert.deepEqual(headings.slice(0, 2), ['连接总览', '本机设置'], view);
+      assert.ok(headings.includes('专属提供商与模型'), view);
       assert.ok(headings.slice(2).includes(feature), view);
       assert.equal(byAttr(root.children[0], 'aria-label', label).length, 1, view);
       assert.equal(actions.children[0].textContent, '刷新', view);
@@ -4480,6 +4528,186 @@ test('自定义生图配置：可设置截图中的尺寸、比例、画质和�
     assert.equal(saved.background, 'opaque');
   } finally {
     delete globalThis.document; delete globalThis.window; delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('多客户端独立工作台：首页三客户端独立计数、客户端页接入/移出提供商与模型、保留复制 API Key', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [appMod, homeMod, orcaMod, providersMod, modelsMod] = await Promise.all([
+      load('app.js'),
+      load('views/home.js'),
+      load('views/orca.js'),
+      load('views/providers.js'),
+      load('views/models.js'),
+    ]);
+    installFakeDom();
+
+    const providers = [
+      {
+        id: 'p_codex',
+        name: 'Codex专供',
+        api: 'openai',
+        baseUrl: 'https://codex-only.example/v1',
+        apiKey: 'sk-codex-12345678',
+        hasKey: true,
+        enabled: true,
+        clients: ['codex'],
+        models: [{ id: 'gpt-5-codex', label: 'GPT-5 Codex', enabled: true, reasoning: true, clients: ['codex'] }],
+      },
+      {
+        id: 'p_orca',
+        name: 'Orca专供',
+        api: 'anthropic',
+        baseUrl: 'https://orca-only.example/v1',
+        apiKey: 'sk-orca-87654321',
+        hasKey: true,
+        enabled: true,
+        clients: ['orca'],
+        models: [
+          { id: 'claude-orca', label: 'Claude Orca', enabled: true, reasoning: false, clients: ['orca'] },
+          { id: 'claude-draft', label: 'Claude Draft', enabled: false, reasoning: false, clients: ['orca'] },
+        ],
+      },
+    ];
+    const models = [
+      {
+        slug: 'codex专供__gpt-5-codex',
+        orderKey: 'p_codex::gpt-5-codex',
+        providerId: 'p_codex',
+        providerName: 'Codex专供',
+        providerEnabled: true,
+        providerClients: ['codex'],
+        modelClients: ['codex'],
+        assignedClients: ['codex'],
+        modelId: 'gpt-5-codex',
+        label: 'GPT-5 Codex',
+        enabled: true,
+        reasoning: true,
+      },
+      {
+        slug: 'orca专供__claude-orca',
+        orderKey: 'p_orca::claude-orca',
+        providerId: 'p_orca',
+        providerName: 'Orca专供',
+        providerEnabled: true,
+        providerClients: ['orca'],
+        modelClients: ['orca'],
+        assignedClients: ['orca'],
+        modelId: 'claude-orca',
+        label: 'Claude Orca',
+        enabled: true,
+        reasoning: false,
+      },
+    ];
+
+    const state = fixtureState({
+      providers,
+      models,
+      status: {
+        ...fixtureState().status,
+        providers: 2,
+        models: 3,
+        orca: { enabled: true, defaultModel: 'orca专供__claude-orca', defaultAgent: 'codex' },
+        antigravity: { enabled: false, defaultModel: null },
+        clientProviders: { codex: 1, antigravity: 0, orca: 1 },
+        clientModels: { codex: 1, antigravity: 0, orca: 1 },
+      },
+    });
+    const calls = [];
+    const ctx = makeCtx(appMod, state, calls);
+    ctx.renderCurrent = () => {
+      if (state.view === 'orca') orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
+      if (state.view === 'providers') providersMod.renderProviders(providerRoot, ctx, new FakeNode('div'));
+      if (state.view === 'models') modelsMod.renderModels(modelRoot, ctx, new FakeNode('div'));
+    };
+
+    // 1) 首页三列客户端卡片：独立统计与预设专属客户端新建入口
+    const homeRoot = new FakeNode('main');
+    homeMod.renderHome(homeRoot, ctx, new FakeNode('div'));
+    const blades = homeRoot.find('home-blade');
+    assert.equal(blades.length, 3, '首页必须并排渲染三个客户端独立卡片');
+    assert.match(blades[0].allText(), /绑定提供商1 个可用模型1 个/);
+    assert.match(blades[1].allText(), /绑定提供商0 个可用模型0 个/);
+    assert.match(blades[2].allText(), /绑定提供商1 个可用模型1 个默认模型orca专供__claude-orca/);
+
+    click(buttonsWithText(blades[2], '+ 提供商')[0]);
+    assert.deepEqual(calls.at(-1), ['openProviderForm', null, { defaultClients: ['orca'] }], '从 Orca 卡片新建提供商应默认绑定 Orca');
+    click(buttonsWithText(blades[2], '专属配置')[0]);
+    assert.deepEqual(calls.at(-1), ['navigate', 'orca'], '点击专属配置应跳往对应客户端工作台');
+
+    // 2) Orca 客户端页专属提供商与模型工作台：接入已有提供商、切换单客户端模型、保存专属默认模型
+    state.view = 'orca';
+    const clientRoot = new FakeNode('main');
+    orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
+    assert.match(clientRoot.allText(), /Orca 专属工作台/);
+    assert.match(clientRoot.allText(), /Orca 专属/);
+    assert.match(clientRoot.allText(), /接入其他已有提供商（1）/);
+
+    const defaultSelect = byAttr(clientRoot, 'aria-label', 'Orca 专属默认模型')[0];
+    assert.ok(defaultSelect, '客户端工作台应提供专属默认模型选择器');
+    defaultSelect.value = '';
+    click(buttonsWithText(clientRoot, '保存默认')[0]);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setClientDefaultModel').at(-1), ['setClientDefaultModel', { client: 'orca', model: null }]);
+
+    const modelPill = byAttr(clientRoot, 'aria-label', 'Orca 模型 Claude Draft')[0];
+    assert.equal(modelPill.getAttribute('aria-pressed'), 'false');
+    click(modelPill);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), [
+      'setModelClients',
+      { providerId: 'p_orca', modelId: 'claude-draft', clients: ['orca'], ensureEnabled: true },
+    ]);
+
+    click(buttonsWithText(clientRoot, 'Codex专供 (1)')[0]);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setProviderClients').at(-1), [
+      'setProviderClients',
+      { providerId: 'p_codex', clients: ['codex', 'orca'] },
+    ]);
+    assert.match(clientRoot.allText(), /共享 · Codex \/ Orca/, '接入后应更新为多客户端共享徽标');
+
+    // 3) 提供商页：客户端筛选、卡片分区胶囊、保留复制 API Key 按钮、预设专属客户端表单
+    state.view = 'providers';
+    const providerRoot = new FakeNode('main');
+    providersMod.renderProviders(providerRoot, ctx, new FakeNode('div'));
+    assert.equal(byAttr(providerRoot, 'title', '复制 API Key').length, 2, '提供商卡片必须保留复制 API Key 入口');
+
+    const agyScopeBtn = byAttr(providerRoot, 'aria-label', 'Orca专供 适用客户端 Antigravity')[0];
+    assert.equal(agyScopeBtn.getAttribute('aria-pressed'), 'false');
+    click(agyScopeBtn);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setProviderClients').at(-1), [
+      'setProviderClients',
+      { providerId: 'p_orca', clients: ['orca', 'antigravity'] },
+    ]);
+
+    providersMod.openProviderForm(ctx, null, { defaultClients: ['antigravity'] });
+    const formModal = callsOf(ctx, 'openModal').at(-1)[1];
+    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Codex')[0].getAttribute('aria-pressed'), 'false');
+    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Antigravity')[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Orca')[0].getAttribute('aria-pressed'), 'false');
+
+    // 4) 模型页：紧凑客户端胶囊独立分发模型
+    state.view = 'models';
+    const modelRoot = new FakeNode('main');
+    modelsMod.renderModels(modelRoot, ctx, new FakeNode('div'));
+    const modelOrcaPill = byAttr(modelRoot, 'aria-label', 'GPT-5 Codex 分发客户端 Orca')[0];
+    assert.ok(modelOrcaPill, '已接入多客户端的提供商模型行应展示对应客户端胶囊');
+    assert.equal(modelOrcaPill.getAttribute('aria-pressed'), 'false');
+    click(modelOrcaPill);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), [
+      'setModelClients',
+      { providerId: 'p_codex', modelId: 'gpt-5-codex', clients: ['codex', 'orca'], ensureEnabled: undefined },
+    ]);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -145,3 +145,155 @@ test('MCP migration only adds compatible servers, preserves the target, and capt
   assert.deepEqual(JSON.parse(result.text), { mcpServers: { old: { command: 'saved' }, new: { command: 'node', args: ['example.js'] } }, unrelated: true });
   assert.equal(target.restore(result.backups[0].id, result.revision).text, initial);
 });
+
+test('per-client provider/model scoping isolates Codex catalog, /v1, /antigravity, /orca and per-client defaultModel', async (t) => {
+  const { createStore } = require('../src/core/store.js');
+  const { createCatalog } = require('../src/core/catalog.js');
+  const { createGateway } = require('../src/core/gateway/server.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-client-scoping-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const store = createStore({ configPath: path.join(root, 'config.json') });
+  store.load();
+  store.update((cfg) => {
+    cfg.gateway.token = 'test-scope-token';
+    cfg.antigravity = { enabled: true, defaultModel: 'Shared__agy-pref' };
+    cfg.orca = { enabled: true, defaultModel: 'Orca专供__orca-only', defaultAgent: 'codex' };
+    cfg.providers = [
+      {
+        id: 'p_codex',
+        name: 'Codex专供',
+        api: 'openai',
+        apiKey: 'k1',
+        baseUrl: 'https://upstream.invalid/v1',
+        enabled: true,
+        clients: ['codex'],
+        models: [{ id: 'codex-only', label: 'Codex Only', enabled: true }],
+      },
+      {
+        id: 'p_orca',
+        name: 'Orca专供',
+        api: 'openai',
+        apiKey: 'k2',
+        baseUrl: 'https://upstream.invalid/v1',
+        enabled: true,
+        clients: ['orca'],
+        models: [{ id: 'orca-only', label: 'Orca Only', enabled: true }],
+      },
+      {
+        id: 'p_shared',
+        name: 'Shared',
+        api: 'openai',
+        apiKey: 'k3',
+        baseUrl: 'https://upstream.invalid/v1',
+        enabled: true,
+        // 未声明 clients 的旧配置默认对全部三个客户端生效；模型级 clients 再做细粒度收敛
+        models: [
+          { id: 'all-clients', label: 'All Clients', enabled: true },
+          { id: 'agy-pref', label: 'AGY Preferred', enabled: true, clients: ['antigravity'] },
+          { id: 'detached', label: 'Detached', enabled: true, clients: [] },
+        ],
+      },
+    ];
+  });
+
+  const catalogPath = path.join(root, 'model-catalog.json');
+  const catalog = createCatalog({
+    store,
+    paths: { CATALOG_PATH: catalogPath, CODEX_HOME: path.join(root, 'codex-home') },
+  });
+  const built = catalog.buildCatalogJson();
+  assert.deepEqual(
+    built.models.map((m) => m.slug),
+    ['Codex专供__codex-only', 'Shared__all-clients'],
+    'Codex 模型目录只包含对 codex 启用的模型',
+  );
+
+  const gateway = createGateway({
+    store,
+    fetch: async () => Response.json({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+    }),
+  });
+  t.after(() => gateway.stop());
+  const { url: modelBase } = await gateway.start({ port: 0 });
+  const origin = new URL(modelBase).origin;
+  const headers = { Authorization: 'Bearer test-scope-token', 'Content-Type': 'application/json' };
+  const codexHeaders = { ...headers, 'User-Agent': 'codex/1.0' };
+
+  const agyModels = await (await fetch(`${origin}/antigravity/v1/models`, { headers })).json();
+  assert.deepEqual(agyModels.data.map((m) => m.id), ['Shared__agy-pref', 'Shared__all-clients']);
+  assert.equal(agyModels.data[0].is_default, true, 'Antigravity 默认模型应置顶并标记 is_default');
+
+  const orcaModels = await (await fetch(`${origin}/orca/v1/models`, { headers })).json();
+  assert.deepEqual(orcaModels.data.map((m) => m.id), ['Orca专供__orca-only', 'Shared__all-clients']);
+  assert.equal(orcaModels.data[0].is_default, true, 'Orca 默认模型应置顶并标记 is_default');
+
+  const post = (prefix, model, customHeaders = headers) => fetch(`${origin}/${prefix}v1/chat/completions`, {
+    method: 'POST',
+    headers: customHeaders,
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }], stream: false }),
+  });
+
+  // 跨客户端模型请求必须被 404 拦截，防止串用
+  assert.equal((await post('', 'Orca专供__orca-only', codexHeaders)).status, 404);
+  assert.equal((await post('antigravity/', 'Codex专供__codex-only')).status, 404);
+  assert.equal((await post('orca/', 'Shared__agy-pref')).status, 404);
+  assert.equal((await post('orca/', 'Shared__detached')).status, 404);
+
+  // 各自归属的模型正常放行
+  assert.equal((await post('', 'Codex专供__codex-only', codexHeaders)).status, 200);
+  assert.equal((await post('antigravity/', 'Shared__agy-pref')).status, 200);
+  assert.equal((await post('orca/', 'Orca专供__orca-only')).status, 200);
+  assert.equal((await post('orca/', 'Shared__all-clients')).status, 200);
+});
+
+test('portable provider config export/import preserves provider.clients and model.clients', () => {
+  const {
+    createExportPayload,
+    encryptProviderConfigPortable,
+    decryptProviderConfig,
+    buildImportPreview,
+    createImportPlan,
+  } = require('../src/core/provider-transfer.js');
+
+  const sourceConfig = {
+    inject: { enabled: true, defaultModel: 'Orca专供__claude-orca' },
+    providers: [
+      {
+        id: 'p_orca',
+        name: 'Orca专供',
+        api: 'anthropic',
+        apiKey: 'sk-portable-secret',
+        baseUrl: 'https://orca.example/v1',
+        enabled: true,
+        clients: ['orca', 'antigravity'],
+        models: [
+          { id: 'claude-orca', label: 'Claude Orca', enabled: true, reasoning: true, clients: ['orca'] },
+          { id: 'claude-shared', label: 'Claude Shared', enabled: true, reasoning: false },
+        ],
+      },
+    ],
+  };
+
+  const payload = createExportPayload(sourceConfig);
+  const encrypted = encryptProviderConfigPortable(payload);
+  const decrypted = decryptProviderConfig({
+    fileName: 'scoped.gptplus-providers',
+    bytes: encrypted,
+  });
+  const preview = buildImportPreview(decrypted, []);
+  assert.deepEqual(preview.providers[0].clients, ['antigravity', 'orca']);
+  assert.deepEqual(preview.providers[0].models[0].clients, ['orca']);
+  assert.equal(preview.providers[0].models[1].clients, undefined);
+
+  const plan = createImportPlan({
+    currentConfig: { providers: [], inject: { enabled: false, defaultModel: null } },
+    payload: decrypted,
+    decisions: [{ sourceId: 'p_orca', action: 'add' }],
+  });
+  assert.deepEqual(plan.config.providers[0].clients, ['antigravity', 'orca']);
+  assert.deepEqual(plan.config.providers[0].models[0].clients, ['orca']);
+  assert.equal(plan.config.providers[0].models[1].clients, undefined);
+});

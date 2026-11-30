@@ -729,7 +729,15 @@ function createGateway(deps = {}) {
       return;
     }
     if (routePath === '/v1/models' && method === 'GET') {
-      const data = router.listModels().filter((model) => !client || model.enabled).map((model) => ({
+      const cfg = store?.get?.() || {};
+      const defaultSlug = client && typeof cfg?.[client]?.defaultModel === 'string'
+        ? cfg[client].defaultModel.trim()
+        : '';
+      const filtered = router.listModels({ client }).filter((model) => !client || model.enabled);
+      if (defaultSlug) {
+        filtered.sort((a, b) => (a.slug === defaultSlug ? -1 : b.slug === defaultSlug ? 1 : 0));
+      }
+      const data = filtered.map((model) => ({
         id: model.slug,
         object: 'model',
         created: 0,
@@ -738,6 +746,7 @@ function createGateway(deps = {}) {
         provider: model.providerId,
         display_name: model.label,
         enabled: model.enabled,
+        ...(client && defaultSlug ? { is_default: model.slug === defaultSlug } : {}),
       }));
       sendJson(res, 200, { object: 'list', data });
       return;
@@ -818,12 +827,16 @@ function createGateway(deps = {}) {
     }
 
     const requestedModel = body && body.model != null ? String(body.model) : '';
-    const route = peerRequest ? router.resolveLocalModelId(requestedModel) : router.resolve(requestedModel);
+    const route = peerRequest
+      ? router.resolveLocalModelId(requestedModel)
+      : router.resolve(requestedModel, { client });
     const slug = peerRequest && route.ok ? route.slug : requestedModel;
-    if (!route.ok || (client && (!route.enabled || !route.declared))) {
+    const codexBlocked = !client && source === 'codex' && route.ok && route.declared
+      && Array.isArray(route.clients) && !route.clients.includes('codex');
+    if (!route.ok || codexBlocked || (client && (!route.enabled || !route.declared))) {
       if (peerRequest) sendPeerError(res, 404, 'MODEL_NOT_FOUND', '共享端未发布该模型');
       else sendProtocolError(404, route.reason || '该模型未对当前通道开放');
-      logEntry({ level: 'warn', msg: peerRequest ? '对等端请求了未发布模型' : route.reason || '模型未启用', status: 404, model: slug, client: source });
+      logEntry({ level: 'warn', msg: peerRequest ? '对等端请求了未发布模型' : route.reason || '模型未对当前通道开放', status: 404, model: slug, client: source });
       return;
     }
 

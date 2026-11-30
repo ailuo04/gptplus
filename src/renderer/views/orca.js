@@ -1,4 +1,4 @@
-import { clientButton, clientPanel, clientOverview, clientConfirm, clientPathBar } from './client-ui.js';
+import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, clientPathBar, modelHasClient } from './client-ui.js';
 
 export async function openOrca(ctx) {
   const status = await ctx.api.openOrca();
@@ -14,6 +14,7 @@ function row(ctx, primary, secondary, trailing) {
 export function renderOrca(root, ctx, actions) {
   const { el, state } = ctx;
   const config = state.status?.orca || {};
+  const scopedModels = (state.models || []).filter((m) => m.enabled && modelHasClient(m, 'orca'));
   const data = state.orcaData || {};
   const runtime = data.runtime || state.orcaRuntime || {};
   const trees = data.worktrees || [];
@@ -52,6 +53,7 @@ export function renderOrca(root, ctx, actions) {
       metrics: [
         { label: '客户端状态', chip: { text: runtime.running ? '运行中' : runtime.running === false ? '未运行' : '未确认', tone: runtime.running ? 'chip-ok' : '' }, value: runtime.pid ? `PID ${runtime.pid}` : null, mono: true },
         { label: 'Orca 版本', value: runtime.version ? `v${runtime.version}` : '—', mono: !!runtime.version },
+        { label: '专属分发模型', value: `${scopedModels.length} 个 · ${config.defaultModel || '自动顺位'}`, mono: !!config.defaultModel },
         { label: '网关环境', value: launchKind },
       ],
       notice: runtime.error ? el('p', { class: 'client-empty', text: runtime.error }) : null,
@@ -76,6 +78,10 @@ export function renderOrca(root, ctx, actions) {
         ]),
       ])]),
     ], { description: '可执行文件与默认 Agent' }),
+    clientWorkbenchPanel(ctx, {
+      target: 'orca',
+      defaultModelSlug: config.defaultModel || '',
+    }),
     clientPanel(ctx, '工作树与会话', [
       el('div', { class: 'client-toolbar' }, [clientButton(ctx, '创建子 Worktree', childModal, { icon: 'plus', tone: 'btn-accent', disabled: !usableParents.length || !agents.length }),
         el('span', { class: 'hint', text: `${(data.repos || []).length} 个仓库 · ${trees.length} 个工作树` })]),

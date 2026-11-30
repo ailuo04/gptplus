@@ -1,10 +1,11 @@
 // 模型页：把「提供商 → 本地网关 → ChatGPT 模型选择器」这条链路摆在一个界面里，
 // 链路末端的开关就是注入总开关；下面的选择器决定客户端默认用哪个模型。
 
-import { CLIENT_NAMES } from './client-ui.js';
+import { CLIENT_NAMES, CLIENT_ORDER, normalizeClientList, modelHasClient } from './client-ui.js';
 
 const viewState = {
   filter: '',
+  clientFilter: 'all',
   onlyEnabled: false,
   busy: false,
   warn: null, // { text, action: 'providers' | 'settings' }
@@ -58,7 +59,7 @@ export function renderModels(root, ctx, actions) {
     return;
   }
 
-  const enabledModels = models.filter((m) => m.enabled);
+  const enabledModels = models.filter((m) => m.enabled && modelHasClient(m, 'codex'));
 
   // ---- 接线三节点（本页的记忆点：一眼看清链路断在哪一环） ----
   const wiring = el('div', { class: 'wiring' }, [
@@ -359,8 +360,46 @@ function modelTable(ctx, models, defaultModel) {
   const rowsBox = el('div', { class: 'table' });
   const countLabel = el('span', { class: 'card-desc' });
 
+  const filterBar = el('div', {
+    class: 'client-filter-bar',
+    attrs: { role: 'group', 'aria-label': '按客户端筛选模型' },
+  });
+
+  function syncFilterBar() {
+    const activeFilter = viewState.clientFilter !== 'all' && Object.hasOwn(CLIENT_NAMES, viewState.clientFilter)
+      ? viewState.clientFilter
+      : 'all';
+    const items = [
+      { id: 'all', label: '全部', count: models.length },
+      ...CLIENT_ORDER.map((clientId) => ({
+        id: clientId,
+        label: CLIENT_NAMES[clientId],
+        count: models.filter((m) => modelHasClient(m, clientId)).length,
+      })),
+    ];
+    filterBar.replaceChildren(...items.map((item) => el('button', {
+      class: `client-filter-pill${item.id !== 'all' ? ` client-${item.id}` : ''}${activeFilter === item.id ? ' is-active' : ''}`,
+      type: 'button',
+      attrs: { 'aria-pressed': activeFilter === item.id ? 'true' : 'false' },
+      on: {
+        click: () => {
+          viewState.clientFilter = item.id;
+          syncFilterBar();
+          refresh();
+        },
+      },
+    }, [
+      el('span', { text: item.label }),
+      el('span', { class: 'client-filter-count', text: String(item.count) }),
+    ])));
+  }
+
   function refresh() {
+    const activeFilter = viewState.clientFilter !== 'all' && Object.hasOwn(CLIENT_NAMES, viewState.clientFilter)
+      ? viewState.clientFilter
+      : 'all';
     const visible = models.filter((m) => {
+      if (activeFilter !== 'all' && !modelHasClient(m, activeFilter)) return false;
       if (viewState.onlyEnabled && !m.enabled) return false;
       if (!viewState.filter) return true;
       return (
@@ -373,7 +412,7 @@ function modelTable(ctx, models, defaultModel) {
     countLabel.textContent = `显示 ${visible.length} / ${models.length} 个`;
 
     const head = el('div', { class: 'trow thead' }, [
-      el('span', { text: '显示名' }),
+      el('span', { text: '显示名与分发客户端' }),
       el('span', { text: '模型 ID', title: 'slug：写进 ChatGPT 的模型 ID' }),
       el('span', { text: '来源提供商' }),
       el('span', { text: '状态' }),
@@ -384,6 +423,12 @@ function modelTable(ctx, models, defaultModel) {
 
     const rows = visible.map((m, index) => {
       const isDefault = m.slug === defaultModel;
+      const providerClients = Array.isArray(m.providerClients)
+        ? normalizeClientList(m.providerClients, false)
+        : [...CLIENT_ORDER];
+      const assignedClients = Array.isArray(m.assignedClients)
+        ? normalizeClientList(m.assignedClients, false)
+        : (Array.isArray(m.clients) ? normalizeClientList(m.clients, false) : providerClients);
       const row = el('div', {
         class: 'trow tbody-row' + (m.enabled ? '' : ' is-off') + (isDefault ? ' is-default' : ''),
         data: { orderKey: m.orderKey || `${m.providerId}::${m.modelId}` },
@@ -391,9 +436,25 @@ function modelTable(ctx, models, defaultModel) {
         el('div', { class: 'cell-label' }, [
           el('span', { class: 'cell-label-text', title: m.label || m.modelId, text: m.label || m.modelId }),
           m.isNew ? el('span', { class: 'chip chip-warn', text: '新增' }) : null,
-          ...(m.clients || []).filter((client) => Object.hasOwn(CLIENT_NAMES, client)).map((client) => el('span', {
-            class: `client-model-tag client-${client}`, title: `已分发至 ${CLIENT_NAMES[client]}`, text: CLIENT_NAMES[client],
-          })),
+          ...providerClients.map((client) => {
+            const active = assignedClients.includes(client);
+            return el('button', {
+              class: `client-scope-pill is-compact client-${client}${active ? ' is-on' : ' is-off'}`,
+              type: 'button',
+              disabled: viewState.busy ? true : null,
+              title: active
+                ? `已分发至 ${CLIENT_NAMES[client]} · 点击从该客户端移出`
+                : `未分发至 ${CLIENT_NAMES[client]} · 点击分发至该客户端`,
+              attrs: {
+                'aria-pressed': active ? 'true' : 'false',
+                'aria-label': `${m.label || m.modelId} 分发客户端 ${CLIENT_NAMES[client]}`,
+              },
+              on: { click: () => void toggleModelClientScope(ctx, m, client, assignedClients) },
+            }, [
+              el('span', { class: 'client-scope-dot', attrs: { 'aria-hidden': 'true' } }),
+              el('span', { text: CLIENT_NAMES[client] }),
+            ]);
+          }),
         ]),
         el('div', { class: 'cell-slug' }, [
           el('span', { class: 'slug-text', title: m.slug, text: m.slug }),
@@ -444,13 +505,13 @@ function modelTable(ctx, models, defaultModel) {
       rowsBox.replaceChildren(
         el('div', { class: 'log-empty' }, [
           el('div', { text: '没有匹配的模型' }),
-          el('div', { class: 'faint', text: '清空搜索框，或取消「只看已启用」' }),
+          el('div', { class: 'faint', text: '清空搜索框、切换客户端筛选，或取消「只看已启用」' }),
         ]),
       );
       return;
     }
     rowsBox.replaceChildren(head, ...rows);
-    if (!viewState.filter && !viewState.onlyEnabled) {
+    if (!viewState.filter && !viewState.onlyEnabled && viewState.clientFilter === 'all') {
       bindDragRows(ctx, rowsBox, visible, rows);
     }
   }
@@ -480,6 +541,7 @@ function modelTable(ctx, models, defaultModel) {
     },
   });
 
+  syncFilterBar();
   refresh();
 
   return el('section', { class: 'card' }, [
@@ -491,7 +553,7 @@ function modelTable(ctx, models, defaultModel) {
       el('label', { class: 'check' }, [onlyCheck, el('span', { text: '只看已启用' })]),
     ]),
     el('div', { class: 'card-body' }, [
-      el('div', { class: 'toolbar' }, [searchInput]),
+      el('div', { class: 'toolbar model-filter-toolbar' }, [filterBar, searchInput]),
       rowsBox,
       el('div', {
         class: 'hint',
@@ -1015,9 +1077,9 @@ async function toggleInject(ctx, next) {
 
   // 先给出清晰指引，而不是让主进程抛错
   if (next) {
-    if (!models.some((model) => model.enabled !== false)) {
+    if (!models.some((model) => model.enabled !== false && modelHasClient(model, 'codex'))) {
       viewState.warn = {
-        text: '没有已启用的模型：请在「提供商」页至少启用一个提供商和模型。',
+        text: '没有分配给 Codex 的已启用模型：请在「提供商」页或下方模型列表中为 Codex 启用至少一个模型。',
         action: 'providers',
       };
       ctx.renderCurrent(true);
@@ -1050,7 +1112,7 @@ async function toggleInject(ctx, next) {
     const status = await ctx.api.setInject({ enabled: next });
     ctx.state.status = status;
     ctx.markRelaunchNeeded?.();
-    const n = models.filter((m) => m.enabled).length;
+    const n = models.filter((m) => m.enabled && modelHasClient(m, 'codex')).length;
     const msg = next
       ? `已注入 ${n} 个模型，重启 ChatGPT 客户端后可在模型选择器中看到`
       : '已还原：Codex 配置里的自定义模型清单已移除，ChatGPT 回到官方模型';
@@ -1062,6 +1124,40 @@ async function toggleInject(ctx, next) {
   } finally {
     viewState.busy = false;
     await ctx.reload('models');
+  }
+}
+
+async function toggleModelClientScope(ctx, model, clientId, currentAssigned) {
+  if (viewState.busy) return;
+  const active = currentAssigned.includes(clientId);
+  const next = active
+    ? currentAssigned.filter((id) => id !== clientId)
+    : normalizeClientList([...currentAssigned, clientId], false);
+  viewState.busy = true;
+  try {
+    const res = await ctx.api.setModelClients({
+      providerId: model.providerId,
+      modelId: model.modelId,
+      clients: next,
+    });
+    if (res && typeof res === 'object') {
+      if (Array.isArray(res.providers)) ctx.state.providers = res.providers;
+      if (Array.isArray(res.models)) ctx.state.models = res.models;
+      if (res.status && typeof res.status === 'object') ctx.state.status = res.status;
+    }
+    if (clientId === 'codex') markRelaunchIfInjected(ctx);
+    ctx.toast(
+      active
+        ? `已将「${model.label || model.modelId}」移出 ${CLIENT_NAMES[clientId]}`
+        : `已将「${model.label || model.modelId}」分发至 ${CLIENT_NAMES[clientId]}`,
+      'ok',
+    );
+    ctx.renderChrome?.();
+    await ctx.reload('models', { preserveScrollTop: true });
+  } catch (err) {
+    ctx.toastError(err, '更新模型分发客户端失败');
+  } finally {
+    viewState.busy = false;
   }
 }
 

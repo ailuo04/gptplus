@@ -7,7 +7,7 @@ const { normalizeModelLimits, normalizeTheme, normalizeUpdateSettings } = requir
 const { normalizeBaseUrl } = require('./base-url.js');
 const { normalizeImageConfig } = require('./plugin-manager.js');
 const { validateImageConfig } = require('./image-generation.js');
-const { slugForProvider } = require('./model-utils.js');
+const { slugForProvider, CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
 const { resolveChatGptExe } = require('./chatgpt-install.js');
 const { relaunchChatGpt } = require('./chatgpt-launch.js');
 const { readChatGptStartupTask, disableChatGptStartupTask } = require('./chatgpt-startup-task.js');
@@ -62,17 +62,31 @@ function sanitizeProviderInput(input, existing) {
     headers[key] = String(v ?? '');
   }
 
+  const clients = input.clients !== undefined
+    ? normalizeClientIds(input.clients, [])
+    : normalizeClientIds(existing?.clients);
+  const existingModels = new Map(
+    (Array.isArray(existing?.models) ? existing.models : [])
+      .filter((item) => item && typeof item === 'object' && item.id)
+      .map((item) => [String(item.id).trim(), item]),
+  );
+
   const models = [];
   const seen = new Set();
   for (const m of Array.isArray(input.models) ? input.models : existing?.models || []) {
     const id = String(typeof m === 'string' ? m : m?.id ?? '').trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
+    const prev = existingModels.get(id);
+    const rawModelClients = typeof m === 'object' && Array.isArray(m?.clients)
+      ? m.clients
+      : (typeof m === 'object' && m?.clients === null ? null : (Array.isArray(prev?.clients) ? prev.clients : null));
     models.push({
       id,
       label: String((typeof m === 'object' && m?.label) || id).trim() || id,
       enabled: typeof m === 'object' && m?.enabled === false ? false : true,
       reasoning: typeof m === 'object' && m?.reasoning === true,
+      ...(Array.isArray(rawModelClients) ? { clients: normalizeClientIds(rawModelClients, []) } : {}),
       ...(typeof m === 'object' && m?.isNew === true ? { isNew: true } : {}),
       ...(typeof m === 'object' && m?.detected === false ? { detected: false } : {}),
       ...(typeof m === 'object' && Number.isFinite(Number(m?.missingSince)) ? { missingSince: Number(m.missingSince) } : {}),
@@ -85,6 +99,7 @@ function sanitizeProviderInput(input, existing) {
     apiKey,
     api,
     headers,
+    clients,
     models,
     enabled: input.enabled === undefined ? existing?.enabled !== false : input.enabled !== false,
   };
@@ -742,7 +757,8 @@ function registerIpc(deps) {
         const found = findRemoteModel(providerId, modelId, draft);
         mutate(found.stored, draft, found);
       });
-      if (store.get().inject.enabled && !ctx.models().some((item) => item.enabled)) {
+      if (store.get().inject.enabled && !ctx.models().some((item) =>
+        item.enabled && (!Array.isArray(item.assignedClients) || item.assignedClients.includes('codex')))) {
         store.update((draft) => {
           draft.inject.enabled = false;
           draft.inject.catalogPath = null;
@@ -930,7 +946,8 @@ function registerIpc(deps) {
 
     const key = providerId + '::' + modelId;
     const deletedSlug = slugForProvider(provider, modelId, store.providers());
-    const remainingEnabled = ctx.models().filter((model) => model.orderKey !== key && model.enabled);
+    const remainingEnabled = ctx.models().filter((model) =>
+      model.orderKey !== key && model.enabled && (!Array.isArray(model.assignedClients) || model.assignedClients.includes('codex')));
 
     store.update((draft) => {
       const item = (draft.providers || []).find((p) => p.id === providerId);
@@ -938,6 +955,8 @@ function registerIpc(deps) {
       item.models = (item.models || []).filter((model) => model.id !== modelId);
       draft.modelOrder = (draft.modelOrder || []).filter((orderKey) => orderKey !== key);
       if (draft.inject.defaultModel === deletedSlug) draft.inject.defaultModel = null;
+      if (draft.antigravity?.defaultModel === deletedSlug) draft.antigravity.defaultModel = null;
+      if (draft.orca?.defaultModel === deletedSlug) draft.orca.defaultModel = null;
     });
 
     try {
@@ -1027,6 +1046,174 @@ function registerIpc(deps) {
     return afterChange();
   });
 
+
+  const isCodexEnabledModel = (model) => Boolean(
+    model && model.enabled !== false && (!Array.isArray(model.assignedClients) || model.assignedClients.includes('codex')),
+  );
+
+  function pruneStaleClientDefaults() {
+    if (typeof ctx.models !== 'function') return;
+    const all = ctx.models();
+    const validFor = (clientId, slug) => Boolean(
+      slug && all.some((m) => m.slug === slug && m.enabled !== false
+        && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(clientId))),
+    );
+    store.update((draft) => {
+      if (draft.inject.defaultModel && !validFor('codex', draft.inject.defaultModel)) {
+        const fallback = all.find(isCodexEnabledModel);
+        draft.inject.defaultModel = fallback ? fallback.slug : null;
+      }
+      if (draft.antigravity?.defaultModel && !validFor('antigravity', draft.antigravity.defaultModel)) {
+        draft.antigravity.defaultModel = null;
+      }
+      if (draft.orca?.defaultModel && !validFor('orca', draft.orca.defaultModel)) {
+        draft.orca.defaultModel = null;
+      }
+    });
+  }
+
+  function syncAfterClientScopeChange(before) {
+    pruneStaleClientDefaults();
+    const cfg = store.get();
+    if (cfg.inject.enabled) {
+      if (typeof ctx.models === 'function' && !ctx.models().some(isCodexEnabledModel)) {
+        store.update((draft) => {
+          draft.inject.enabled = false;
+          draft.inject.catalogPath = null;
+          draft.inject.defaultModel = null;
+        });
+        ctx.codex?.applyInjection?.({ enabled: false });
+        ctx.markWrite?.(true);
+        ctx.log({ level: 'warn', msg: 'Codex 通道已无启用模型，已还原 ChatGPT 官方模型' });
+        return publish();
+      }
+      ctx.syncInjection({ apply: true });
+    }
+    return publish();
+  }
+
+  handle('gptplus:provider:clients:set', ({ providerId, clients } = {}) => {
+    if (!Array.isArray(clients)) throw new Error('clients 必须是数组');
+    const nextClients = normalizeClientIds(clients, []);
+    const before = store.get();
+    const remoteProvider = createRemoteProviders(before, { includeHidden: true }).find((item) => item.id === providerId);
+    let targetName = '';
+    try {
+      store.update((draft) => {
+        if (remoteProvider) {
+          const source = (draft.remoteSync?.sources || []).find((item) => item.id === remoteProvider.sourceId);
+          if (!source) throw new Error('远端来源不存在');
+          const prevClients = normalizeClientIds(source.clients);
+          const added = nextClients.filter((id) => !prevClients.includes(id));
+          source.clients = nextClients;
+          for (const m of source.models || []) {
+            if (Array.isArray(m.clients)) {
+              m.clients = normalizeClientIds([...m.clients.filter((id) => nextClients.includes(id)), ...added], []);
+            }
+          }
+          targetName = source.name || providerId;
+          return;
+        }
+        const provider = (draft.providers || []).find((item) => item.id === providerId);
+        if (!provider) throw new Error('提供商不存在');
+        const prevClients = normalizeClientIds(provider.clients);
+        const added = nextClients.filter((id) => !prevClients.includes(id));
+        provider.clients = nextClients;
+        for (const m of provider.models || []) {
+          if (Array.isArray(m.clients)) {
+            m.clients = normalizeClientIds([...m.clients.filter((id) => nextClients.includes(id)), ...added], []);
+          }
+        }
+        targetName = provider.name || providerId;
+      });
+      const status = syncAfterClientScopeChange(before);
+      ctx.log({ level: 'info', msg: `已更新提供商「${targetName}」生效客户端: ${nextClients.join(', ') || '无'}` });
+      return { providers: store.providers().map(withDerived), models: ctx.models(), status };
+    } catch (err) {
+      store.save(before);
+      if (before.inject.enabled) {
+        try { ctx.syncInjection({ apply: true }); } catch { /* ignore */ }
+      }
+      throw err;
+    }
+  });
+
+  handle('gptplus:model:clients:set', ({ providerId, modelId, clients, ensureEnabled } = {}) => {
+    if (!Array.isArray(clients)) throw new Error('clients 必须是数组');
+    const nextClients = normalizeClientIds(clients, []);
+    const before = store.get();
+    const remoteProvider = createRemoteProviders(before, { includeHidden: true }).find((item) => item.id === providerId);
+    try {
+      store.update((draft) => {
+        if (remoteProvider) {
+          const found = findRemoteModel(providerId, modelId, draft);
+          if (found.stored.hidden) throw new Error('远端模型不存在或已删除');
+          const pClients = normalizeClientIds(found.source.clients);
+          const added = nextClients.filter((id) => !pClients.includes(id));
+          if (added.length) {
+            for (const sib of found.source.models || []) {
+              if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
+            }
+            found.source.clients = normalizeClientIds([...pClients, ...added], []);
+          }
+          found.stored.clients = nextClients;
+          if (ensureEnabled === true && nextClients.length > 0) found.stored.enabled = true;
+          return;
+        }
+        const provider = (draft.providers || []).find((item) => item.id === providerId);
+        if (!provider) throw new Error('提供商不存在');
+        const model = (provider.models || []).find((item) => item.id === modelId);
+        if (!model) throw new Error('模型不存在');
+        const pClients = normalizeClientIds(provider.clients);
+        const added = nextClients.filter((id) => !pClients.includes(id));
+        if (added.length) {
+          for (const sib of provider.models || []) {
+            if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
+          }
+          provider.clients = normalizeClientIds([...pClients, ...added], []);
+        }
+        model.clients = nextClients;
+        if (ensureEnabled === true && nextClients.length > 0) {
+          model.enabled = true;
+          provider.enabled = true;
+        }
+      });
+      const status = syncAfterClientScopeChange(before);
+      ctx.log({ level: 'info', msg: `已更新模型 ${providerId}__${modelId} 生效客户端: ${nextClients.join(', ') || '无'}`, providerId, model: modelId });
+      return { providers: store.providers().map(withDerived), models: ctx.models(), status };
+    } catch (err) {
+      store.save(before);
+      if (before.inject.enabled) {
+        try { ctx.syncInjection({ apply: true }); } catch { /* ignore */ }
+      }
+      throw err;
+    }
+  });
+
+  handle('gptplus:client:default-model:set', ({ client, model } = {}) => {
+    if (!CLIENT_IDS.includes(client)) throw new Error('未知客户端');
+    const slug = typeof model === 'string' && model.trim() ? model.trim() : null;
+    if (slug && typeof ctx.models === 'function') {
+      const ok = ctx.models().some((item) =>
+        item.slug === slug && item.enabled !== false && (!Array.isArray(item.assignedClients) || item.assignedClients.includes(client)));
+      if (!ok) throw new Error('所选默认模型未对该客户端启用');
+    }
+    const before = store.get();
+    store.update((draft) => {
+      if (client === 'codex') draft.inject.defaultModel = slug;
+      else draft[client].defaultModel = slug;
+    });
+    try {
+      if (client === 'codex' && store.get().inject.enabled) {
+        ctx.syncInjection({ apply: true });
+      }
+      ctx.log({ level: 'info', msg: `已更新 ${client} 默认模型: ${slug || '自动首个模型'}` });
+      return publish();
+    } catch (err) {
+      store.save(before);
+      throw err;
+    }
+  });
 
   handle('gptplus:model-limits:get', () => store.get().modelLimits);
 
@@ -1143,11 +1330,11 @@ function registerIpc(deps) {
 
     let defaultModel = patch.defaultModel === undefined ? cfg.inject.defaultModel : patch.defaultModel;
     const all = ctx.models();
-    const enabledModels = all.filter((model) => model.enabled !== false);
+    const enabledModels = all.filter(isCodexEnabledModel);
     if (defaultModel && !enabledModels.some((m) => m.slug === defaultModel)) defaultModel = null;
     if (!defaultModel && enabledModels.length) defaultModel = enabledModels[0].slug;
 
-    if (enabled && !enabledModels.length) throw new Error('还没有启用的模型，请先启用至少一个提供商和模型');
+    if (enabled && !enabledModels.length) throw new Error('还没有启用的模型，请先为 Codex 启用至少一个提供商和模型');
     if (enabled && !store.get().gateway.enabled) {
       throw new Error('注入前请先启用本地网关');
     }

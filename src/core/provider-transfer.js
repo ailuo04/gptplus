@@ -5,7 +5,7 @@
 // 该模块保持纯 Node CommonJS，方便在没有 Electron 的单元测试中覆盖。
 const crypto = require('node:crypto');
 const { normalizeConfig } = require('./store.js');
-const { slugForProvider } = require('./model-utils.js');
+const { slugForProvider, CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
 
 const FILE_FORMAT = 'gptplus-provider-config';
 const FILE_EXTENSION = '.gptplus-providers';
@@ -87,6 +87,16 @@ function assertFileSize(bytes) {
   if (bytes.length > MAX_FILE_BYTES) fail('FILE_TOO_LARGE', '配置文件超过大小限制');
 }
 
+function validateClientList(raw, message) {
+  if (!Array.isArray(raw)) fail('INVALID_CONFIG', message);
+  for (const item of raw) {
+    if (typeof item !== 'string' || !CLIENT_IDS.includes(item.trim().toLowerCase())) {
+      fail('INVALID_CONFIG', message);
+    }
+  }
+  return normalizeClientIds(raw, []);
+}
+
 function validateModel(model, providerIndex, modelIndex) {
   if (typeof model === 'string') model = { id: model };
   if (!isPlainObject(model)) fail('INVALID_CONFIG', `第 ${providerIndex} 个提供商的第 ${modelIndex} 个模型无效`);
@@ -101,12 +111,16 @@ function validateModel(model, providerIndex, modelIndex) {
   if (model.reasoning !== undefined && typeof model.reasoning !== 'boolean') {
     fail('INVALID_CONFIG', `第 ${providerIndex} 个提供商的模型推理状态无效`);
   }
-  return {
+  const out = {
     id,
     label: String(model.label == null ? '' : model.label).trim() || id,
     enabled: model.enabled !== false,
     reasoning: model.reasoning === true,
   };
+  if (model.clients !== undefined) {
+    out.clients = validateClientList(model.clients, `第 ${providerIndex} 个提供商的模型客户端范围无效`);
+  }
+  return out;
 }
 
 function validateProvider(provider, index, { requireModels = true } = {}) {
@@ -155,6 +169,9 @@ function validateProvider(provider, index, { requireModels = true } = {}) {
     seen.add(model.id);
     models.push(model);
   }
+  const clients = provider.clients === undefined
+    ? [...CLIENT_IDS]
+    : validateClientList(provider.clients, `第 ${index} 个提供商的客户端范围无效`);
   return {
     id,
     name,
@@ -163,6 +180,7 @@ function validateProvider(provider, index, { requireModels = true } = {}) {
     api,
     headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [String(key).trim(), value])),
     enabled: provider.enabled !== false,
+    clients,
     models,
   };
 }
@@ -570,12 +588,14 @@ function buildImportPreview(payload, existingProviders) {
         name: provider.name,
         api: provider.api,
         enabled: provider.enabled,
+        clients: normalizeClientIds(provider.clients),
         hasApiKey: provider.apiKey.length > 0,
         models: provider.models.map((model) => ({
           id: model.id,
           label: model.label,
           enabled: model.enabled,
           reasoning: model.reasoning,
+          ...(Array.isArray(model.clients) ? { clients: [...model.clients] } : {}),
         })),
         duplicate: sameName.length === 1
           ? { id: sameName[0].id, name: sameName[0].name }

@@ -3,7 +3,7 @@
 // 契约见 spec.md 第 2、5、8 节：字段集来自实测（tools/validate-catalog.cjs）。
 const fs = require('node:fs');
 const path = require('node:path');
-const { slugify, parseSlug, slugForProvider, orderModels } = require('./model-utils.js');
+const { slugify, parseSlug, slugForProvider, orderModels, isModelEnabledForClient } = require('./model-utils.js');
 const { createRemoteProviders } = require('./peer-sharing.js');
 
 /** 官方 gpt-5.5 的推理档位（~/.codex/models_cache.json 实测值） */
@@ -152,7 +152,7 @@ function createCatalog({ store, paths } = {}) {
     const providers = [...store.providers(), ...createRemoteProviders(config)];
     let priority = 1;
     for (const { provider, model } of orderModels(providers, store.get().modelOrder)) {
-      if (!provider || provider.enabled === false || !model || !model.id || model.enabled === false) continue;
+      if (!provider || !model || !model.id || !isModelEnabledForClient(provider, model, 'codex')) continue;
       const slug = slugForProvider(provider, model.id, providers);
       out.push({ slug, entry: buildEntry(provider, model, priority, limits, providers) });
       priority += 1;

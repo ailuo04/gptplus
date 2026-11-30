@@ -866,9 +866,9 @@ const RELOAD_PLAN = {
     [loadStatus, '全局状态'],
     [loadPeer, '对等共享状态'],
   ],
-  codex: [[loadStatus, '全局状态'], [loadModels, '模型列表'], [loadGateway, '网关状态'], [loadInject, '注入状态'], [loadModelLimits, '模型上下文设置'], [loadCodexPreview, 'Codex 配置']],
-  antigravity: [[loadStatus, '全局状态'], [loadModels, '分发模型'], [loadAgy, 'Antigravity 状态']],
-  orca: [[loadStatus, '全局状态'], [loadModels, '分发模型'], [loadGateway, '网关状态'], [loadOrca, 'Orca 状态']],
+  codex: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '模型列表'], [loadGateway, '网关状态'], [loadInject, '注入状态'], [loadModelLimits, '模型上下文设置'], [loadCodexPreview, 'Codex 配置']],
+  antigravity: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '分发模型'], [loadAgy, 'Antigravity 状态']],
+  orca: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '分发模型'], [loadGateway, '网关状态'], [loadOrca, 'Orca 状态']],
   usage: [[loadUsage, '使用量统计'], [loadLogs, '使用量日志']],
   weixin: [
     [loadPlugins, '插件列表'],
@@ -972,12 +972,12 @@ const VIEW_META = {
     render: renderUsage,
     needs: ['usage'],
   },
-  codex: { title: 'Codex / ChatGPT', clientIcon: 'codex', sub: '模型注入、上下文与本机配置', render: renderCodex,
-    needs: ['status', 'models', 'gateway', 'inject', 'modelLimits', 'codexPreview'] },
-  antigravity: { title: 'Antigravity CLI', clientIcon: 'antigravity', sub: '网关会话与全局、工作区配置', render: renderAntigravity,
-    needs: ['status', 'agy'] },
-  orca: { title: 'Orca 控制与配置', clientIcon: 'orca', clientLabel: 'Orca', sub: '运行时、工作树与定时任务', render: renderOrca,
-    needs: ['status', 'gateway', 'orca'] },
+  codex: { title: 'Codex / ChatGPT', clientIcon: 'codex', sub: '专属提供商、模型注入、上下文与本机配置', render: renderCodex,
+    needs: ['status', 'providers', 'models', 'gateway', 'inject', 'modelLimits', 'codexPreview'] },
+  antigravity: { title: 'Antigravity CLI', clientIcon: 'antigravity', sub: '专属提供商、分发模型与全局/工作区配置', render: renderAntigravity,
+    needs: ['status', 'providers', 'models', 'agy'] },
+  orca: { title: 'Orca 控制与配置', clientIcon: 'orca', clientLabel: 'Orca', sub: '专属提供商、运行时、工作树与定时任务', render: renderOrca,
+    needs: ['status', 'providers', 'models', 'gateway', 'orca'] },
   plugins: {
     title: '插件市场',
     sub: '按需安装、配置和管理可选功能',
@@ -999,9 +999,69 @@ const VIEW_META = {
 };
 
 const CLIENT_OPTIONS = Object.entries(VIEW_META).filter(([, meta]) => meta.clientIcon).map(([value, meta]) => ({
-  value, label: meta.clientLabel || meta.title, imageSrc: `./assets/clients/${meta.clientIcon}.png`,
+  value,
+  label: meta.clientLabel || meta.title,
+  shortLabel: value === 'codex' ? 'Codex' : value === 'antigravity' ? 'Antigravity' : 'Orca',
+  imageSrc: `./assets/clients/${meta.clientIcon}.png`,
 }));
 let lastClientView = CLIENT_OPTIONS[0].value;
+
+function clientScopedModelCount(clientId, s) {
+  const list = state.models || [];
+  if (list.length) {
+    return list.filter((m) => m.enabled && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(clientId))).length;
+  }
+  if (s?.clientModels && typeof s.clientModels[clientId] === 'number') return s.clientModels[clientId];
+  return null;
+}
+
+function renderClientSwitcher(s) {
+  const bar = el('div', {
+    class: 'client-switcher',
+    attrs: { role: 'tablist', 'aria-label': '选择客户端' },
+  });
+  CLIENT_OPTIONS.forEach((opt, idx) => {
+    const isActive = opt.value === state.view;
+    const channelOn = opt.value === 'codex' ? !!s?.inject?.enabled : !!s?.[opt.value]?.enabled;
+    const count = clientScopedModelCount(opt.value, s);
+    const btn = el('button', {
+      class: `client-tab client-${opt.value}${isActive ? ' is-active' : ''}${channelOn ? ' is-live' : ''}`,
+      type: 'button',
+      data: { clientTab: opt.value },
+      attrs: {
+        role: 'tab',
+        'aria-selected': String(isActive),
+        tabindex: isActive ? '0' : '-1',
+      },
+      on: {
+        click: () => {
+          if (opt.value !== state.view) navigate(opt.value);
+        },
+        keydown: (event) => {
+          const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+          if (!keys.includes(event.key)) return;
+          event.preventDefault();
+          const nextIdx = event.key === 'Home' ? 0
+            : event.key === 'End' ? CLIENT_OPTIONS.length - 1
+              : (idx + (event.key === 'ArrowRight' ? 1 : -1) + CLIENT_OPTIONS.length) % CLIENT_OPTIONS.length;
+          const nextView = CLIENT_OPTIONS[nextIdx].value;
+          navigate(nextView);
+          dom.clientPicker?.querySelector(`[data-client-tab="${nextView}"]`)?.focus();
+        },
+      },
+    }, [
+      el('img', { class: 'client-tab-icon', attrs: { src: opt.imageSrc, alt: '', width: '16', height: '16' } }),
+      el('span', { class: 'client-tab-label', text: opt.shortLabel }),
+      el('span', {
+        class: `client-tab-dot ${channelOn ? 'is-on' : 'is-off'}`,
+        title: channelOn ? '网关通道已接通' : '网关通道未开启',
+      }),
+      count !== null ? el('span', { class: 'client-tab-count mono', text: String(count) }) : null,
+    ]);
+    bar.appendChild(btn);
+  });
+  return bar;
+}
 
 function renderChrome() {
   const s = state.status;
@@ -1052,17 +1112,9 @@ function renderChrome() {
   dom.viewSub.textContent = meta.sub;
   const clientPicker = dom.clientPicker;
   clientPicker.hidden = !meta.clientIcon;
-  if (meta.clientIcon && clientPicker.dataset.client !== state.view) {
+  if (meta.clientIcon) {
     clientPicker.dataset.client = state.view;
-    clientPicker.replaceChildren(createSelectPicker(ctx, {
-      options: CLIENT_OPTIONS,
-      value: state.view,
-      ariaLabel: '选择客户端',
-      onChange: (view) => {
-        navigate(view);
-        clientPicker.querySelector('.select-picker-trigger')?.focus();
-      },
-    }));
+    clientPicker.replaceChildren(renderClientSwitcher(s));
   }
 
   // 侧栏底部
@@ -1741,14 +1793,18 @@ async function relaunchChatGpt() {
   }
 }
 
-/** 真正会被写进模型清单的模型数：提供商与模型都必须处于启用状态 */
-function enabledModelCount() {
+/** 真正会被写进模型清单的模型数：提供商与模型都必须处于启用状态且分配给了该客户端 */
+function enabledModelCount(clientId = 'codex') {
   const list = state.models || [];
-  if (list.length) return list.filter((m) => m.enabled).length;
+  if (list.length) {
+    return list.filter((m) => m.enabled && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(clientId))).length;
+  }
   // 模型列表还没拉到时用主进程报的「启用数」；status.models 是总数（含停用），
   // 拿它兜底会把「已注入 N 个模型」报大。
   const s = state.status;
-  return s ? (typeof s.modelsEnabled === 'number' ? s.modelsEnabled : s.models) : 0;
+  if (!s) return 0;
+  if (s.clientModels && typeof s.clientModels[clientId] === 'number') return s.clientModels[clientId];
+  return typeof s.modelsEnabled === 'number' ? s.modelsEnabled : s.models;
 }
 
 function renderSidebarFoot(s) {
@@ -2052,7 +2108,7 @@ const ctx = {
   openModal,
   closeModal,
   isModalOpen,
-  openProviderForm: (providerId) => openProviderForm(ctx, providerId),
+  openProviderForm: (providerId, options) => openProviderForm(ctx, providerId, options),
   closeProviderForm: () => closeProviderForm(),
   openPeerSettings: () => openPeerSettings(ctx),
   dragRowOffsets,

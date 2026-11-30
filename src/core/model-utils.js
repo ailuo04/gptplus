@@ -2,6 +2,46 @@
 
 const SEPARATOR = '__';
 const MODEL_KEY_SEPARATOR = '::';
+const CLIENT_IDS = Object.freeze(['codex', 'antigravity', 'orca']);
+
+function normalizeClientIds(value, fallback = CLIENT_IDS) {
+  if (!Array.isArray(value)) return [...fallback];
+  const set = new Set();
+  for (const item of value) {
+    const id = String(item == null ? '' : item).trim().toLowerCase();
+    if (CLIENT_IDS.includes(id)) set.add(id);
+  }
+  return CLIENT_IDS.filter((id) => set.has(id));
+}
+
+function providerSupportsClient(provider, clientId) {
+  if (!CLIENT_IDS.includes(clientId)) return false;
+  if (!provider || !Array.isArray(provider.clients)) return true;
+  return provider.clients.includes(clientId);
+}
+
+function effectiveModelClients(provider, model) {
+  const pClients = provider && Array.isArray(provider.clients)
+    ? normalizeClientIds(provider.clients, [])
+    : [...CLIENT_IDS];
+  if (!model || typeof model !== 'object' || !Array.isArray(model.clients)) {
+    return pClients;
+  }
+  const mClients = new Set(normalizeClientIds(model.clients, []));
+  return pClients.filter((id) => mClients.has(id));
+}
+
+function modelSupportsClient(provider, model, clientId) {
+  if (!CLIENT_IDS.includes(clientId)) return false;
+  return effectiveModelClients(provider, model).includes(clientId);
+}
+
+function isModelEnabledForClient(provider, model, clientId) {
+  if (!provider || provider.enabled === false) return false;
+  if (!model || (typeof model === 'object' && model.enabled === false)) return false;
+  if (!clientId) return true;
+  return modelSupportsClient(provider, model, clientId);
+}
 
 function modelIdOf(model) {
   if (typeof model === 'string') return model.trim();
@@ -80,6 +120,12 @@ function orderModels(providers, order) {
 
 module.exports = {
   SEPARATOR,
+  CLIENT_IDS,
+  normalizeClientIds,
+  providerSupportsClient,
+  effectiveModelClients,
+  modelSupportsClient,
+  isModelEnabledForClient,
   modelIdOf,
   normalizeSlugPart,
   slugify,

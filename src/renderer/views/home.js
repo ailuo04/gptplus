@@ -1,6 +1,14 @@
 import { requestStatusDetails, requestStatusHint } from '../request-status.js';
 import { createSelectPicker } from '../app.js';
-import { clientButton, clientSwitch } from './client-ui.js';
+import {
+  CLIENT_NAMES,
+  CLIENT_ORDER,
+  normalizeClientList,
+  providerHasClient,
+  modelHasClient,
+  clientButton,
+  clientSwitch,
+} from './client-ui.js';
 import { launchAgy } from './antigravity.js';
 import { openOrca } from './orca.js';
 
@@ -107,7 +115,28 @@ function chainState(ctx) {
   const enabledModels = models.length
     ? models.filter((m) => m.enabled).length
     : Number(status.modelsEnabled) || 0;
-  return { status, providers, models, gateway, inject, providerCount, modelTotal, enabledModels };
+  const clientScopedCounts = {};
+  const clientProviderCounts = {};
+  for (const cid of CLIENT_ORDER) {
+    clientScopedCounts[cid] = models.length
+      ? models.filter((m) => m.enabled && modelHasClient(m, cid)).length
+      : (typeof status.clientModels?.[cid] === 'number' ? status.clientModels[cid] : enabledModels);
+    clientProviderCounts[cid] = providers.length
+      ? providers.filter((p) => providerHasClient(p, cid)).length
+      : (typeof status.clientProviders?.[cid] === 'number' ? status.clientProviders[cid] : providerCount);
+  }
+  return {
+    status,
+    providers,
+    models,
+    gateway,
+    inject,
+    providerCount,
+    modelTotal,
+    enabledModels,
+    clientScopedCounts,
+    clientProviderCounts,
+  };
 }
 
 export function renderHome(root, ctx, actions) {
@@ -185,12 +214,18 @@ function hero(ctx) {
   const networkMode = state.network && state.network.proxyMode === 'direct' ? '直连' : '系统代理';
 
   const head = el('div', { class: 'home-hero-head' }, [
-    el('div', { class: 'home-hero-title' }, [
-      el('span', { class: 'wire-eyebrow', text: 'SIGNAL PATH' }),
-      el('strong', { text: '三路并联接线台' }),
+    el('div', { class: 'home-hero-title-group' }, [
+      el('div', { class: 'home-hero-title' }, [
+        el('span', { class: 'wire-eyebrow', text: 'CLIENT ROUTING WORKBENCH' }),
+        el('strong', { text: '客户端独立工作台' }),
+      ]),
+      el('div', { class: 'home-hero-sub', text: '共用本地转发网关 · 按客户端独立绑定专属提供商、分发模型与默认模型' }),
     ]),
     el('div', { class: 'home-hero-status' }, [
-      el('button', { class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => openHomeDiagnosis(ctx) } }, ['一键诊断']),
+      el('button', { class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => openHomeDiagnosis(ctx) } }, [
+        icon('check', 12),
+        el('span', { text: '一键诊断' }),
+      ]),
       el('span', {
         class: `chip ${statusTone}`,
         attrs: { role: 'status' },
@@ -202,13 +237,13 @@ function hero(ctx) {
   ]);
 
   const providerNode = chainNode(ctx, {
-    step: '1 · 提供商',
+    step: '1 · 提供商资源池',
     tone: 'provider',
     live: providerCount > 0,
     dot: providerCount > 0 ? 'dot-ok' : 'dot-off',
     value: `${providerCount} 个`,
     detail: providerCount
-      ? `提供 ${modelTotal} 个模型${models.some((m) => !m.enabled) ? ` · ${models.filter((m) => !m.enabled).length} 个已停用` : ''}`
+      ? `共 ${modelTotal} 个模型${models.some((m) => !m.enabled) ? ` · ${models.filter((m) => !m.enabled).length} 个已停用` : ' · 支持按客户端隔离绑定'}`
       : '添加一个 Base URL 和 API Key 就能开始',
     jumpLabel: '管理',
     onJump: () => ctx.navigate('providers'),
@@ -217,7 +252,7 @@ function hero(ctx) {
   });
 
   const gatewayNode = chainNode(ctx, {
-    step: '2 · 本地网关',
+    step: '2 · 本地转发网关',
     tone: 'gateway',
     live: gatewayRunning,
     pending: !gatewayRunning && !!gateway.enabled,
@@ -225,7 +260,7 @@ function hero(ctx) {
     value: gatewayRunning ? `运行中 :${gateway.port}` : gateway.enabled ? '已启用 · 未运行' : '未启用',
     detail: gatewayRunning
       ? gatewayAddress(gateway)
-      : gateway.enabled ? '已启用，但没有监听端口；到设置页启动它' : '三路客户端共用的本地转发入口',
+      : gateway.enabled ? '已启用，但没有监听端口；到设置页启动它' : '三路客户端独立路由的本地入口 (/v1 · /antigravity · /orca)',
     monoDetail: true,
     jumpLabel: '设置',
     onJump: () => ctx.navigate('settings'),
@@ -250,27 +285,36 @@ function hero(ctx) {
   const codexLive = gatewayRunning && injectOn;
   const agyLive = gatewayRunning && agyOn;
   const orcaLive = gatewayRunning && orcaOn;
+  const codexModelsCount = s.clientScopedCounts.codex;
+  const agyModelsCount = s.clientScopedCounts.antigravity;
+  const orcaModelsCount = s.clientScopedCounts.orca;
 
   const codexBlade = channelBlade(ctx, {
     target: 'codex',
-    step: '3A · Codex / ChatGPT',
+    title: 'Codex / ChatGPT',
+    routeTag: '/v1',
     enabled: injectOn,
     live: codexLive,
     badge: injectOn && state.relaunchNeeded ? { text: '待重启', warn: true } : null,
     dot: codexLive ? 'dot-ok' : injectOn ? 'dot-warn' : 'dot-off',
-    stateText: injectOn ? `已注入 ${enabledModels} 个模型` : '未注入',
+    stateText: injectOn ? `已注入 ${codexModelsCount} 个模型` : '未注入',
     detail: injectOn
-      ? (state.relaunchNeeded ? '已写入 · 重启客户端生效' : '模型清单已写入 Codex 配置')
-      : '打开开关即可写入模型清单',
+      ? (state.relaunchNeeded ? '已写入 · 重启客户端生效' : '专属清单已写入 Codex 配置')
+      : '开启开关即可写入专属模型清单',
+    providerCount: s.clientProviderCounts.codex,
+    modelCount: codexModelsCount,
+    defaultModel: inject.defaultModel || '清单首个模型',
     buttons: [
-      clientButton(ctx, '配置', () => ctx.navigate('codex'), { size: 'btn-xs', className: 'home-blade-btn' }),
+      clientButton(ctx, '专属配置', () => ctx.navigate('codex'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
+      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['codex'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
     ],
     switchNode: injectSwitch,
   });
 
   const agyBlade = channelBlade(ctx, {
     target: 'antigravity',
-    step: '3B · Antigravity CLI',
+    title: 'Antigravity CLI',
+    routeTag: '/antigravity',
     enabled: agyOn,
     live: agyLive,
     badge: agy?.installed === false
@@ -282,20 +326,25 @@ function hero(ctx) {
       : agyOn
         ? (agy?.running && agy?.gatewayMode ? '网关会话运行中' : '网关接管已开启')
         : '通道未开启',
-    detail: agy?.error || (agyOn ? '按需注入 /antigravity' : '保留官方登录态'),
+    detail: agy?.error || (agyOn ? '按需注入专属模型，不改官方登录态' : '保留官方登录态'),
+    providerCount: s.clientProviderCounts.antigravity,
+    modelCount: agyModelsCount,
+    defaultModel: state.status?.antigravity?.defaultModel || '自动顺位',
     buttons: [
+      clientButton(ctx, '专属配置', () => ctx.navigate('antigravity'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
+      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['antigravity'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
       clientButton(ctx, '启动 agy', () => launchAgy(ctx), {
         icon: 'play', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
         title: '选择目录并启动 agy.exe', disabled: agy?.installed === false,
       }),
-      clientButton(ctx, '配置', () => ctx.navigate('antigravity'), { size: 'btn-xs', className: 'home-blade-btn' }),
     ],
     switchNode: clientSwitch(ctx, 'antigravity', agyOn),
   });
 
   const orcaBlade = channelBlade(ctx, {
     target: 'orca',
-    step: '3C · Orca',
+    title: 'Orca',
+    routeTag: '/orca',
     enabled: orcaOn,
     live: orcaLive,
     badge: orca?.installed === false
@@ -309,19 +358,22 @@ function hero(ctx) {
       : orcaOn
         ? (orca?.launchedWithGateway ? '网关环境已下发' : '网关通道已开启')
         : '通道未开启',
-    detail: orca?.error || (orcaOn ? '支持网关重启与工作树' : '静默探测工作树与会话'),
+    detail: orca?.error || (orcaOn ? '独立模型路由与工作树协同' : '静默探测工作树与会话'),
+    providerCount: s.clientProviderCounts.orca,
+    modelCount: orcaModelsCount,
+    defaultModel: state.status?.orca?.defaultModel || '自动顺位',
     buttons: [
+      clientButton(ctx, '专属配置', () => ctx.navigate('orca'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
+      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['orca'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
       clientButton(ctx, '唤起 Orca', () => openOrca(ctx), {
         icon: 'external', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
         title: '显式唤起 Orca 桌面窗口', disabled: orca?.installed === false,
       }),
-      clientButton(ctx, '配置', () => ctx.navigate('orca'), { size: 'btn-xs', className: 'home-blade-btn' }),
     ],
     switchNode: clientSwitch(ctx, 'orca', orcaOn),
   });
 
   const linkA = chainLink(ctx, providerCount > 0 && gatewayRunning);
-  const fork = forkManifold(ctx, { gatewayRunning, codexLive, agyLive, orcaLive });
   const next = nextStep(ctx);
 
   const foot = el('div', { class: 'home-hero-foot' }, [
@@ -364,10 +416,9 @@ function hero(ctx) {
 
   return el('section', { class: 'home-hero', attrs: { 'aria-label': '接线总览' } }, [
     head,
-    el('div', { class: 'home-patchbay' }, [
-      el('div', { class: 'home-trunk' }, [providerNode, linkA, gatewayNode]),
-      fork,
-      el('div', { class: 'home-blades', attrs: { 'aria-label': '并联客户端通道' } }, [
+    el('div', { class: 'home-workbench-layout' }, [
+      el('div', { class: 'home-infra-grid' }, [providerNode, linkA, gatewayNode]),
+      el('div', { class: 'home-blades-grid', attrs: { 'aria-label': '并联客户端通道' } }, [
         codexBlade,
         agyBlade,
         orcaBlade,
@@ -437,58 +488,72 @@ function chainNode(ctx, { step, tone, live, pending, dot, value, detail, monoDet
   ]);
 }
 
-function channelBlade(ctx, { target, step, enabled, live, badge, dot, stateText, detail, buttons, switchNode }) {
+function channelBlade(ctx, {
+  target,
+  title,
+  routeTag,
+  enabled,
+  live,
+  badge,
+  dot,
+  stateText,
+  detail,
+  providerCount = 0,
+  modelCount = 0,
+  defaultModel = '',
+  buttons,
+  switchNode,
+}) {
   const { el } = ctx;
-  return el('div', {
+  return el('article', {
     class: `home-blade client-${target}${enabled ? ' is-on' : ''}${live ? ' is-live' : ''}`,
   }, [
-    el('div', { class: 'home-blade-main' }, [
-      el('div', { class: 'home-blade-head' }, [
-        el('span', { class: 'home-bay-lamp', attrs: { 'aria-hidden': 'true' } }),
-        el('span', { class: 'home-chain-eyebrow', text: step }),
-        badge ? el('span', {
-          class: 'home-blade-tag'
-            + (badge.mono ? ' mono' : '')
-            + (badge.warn ? ' is-warn' : '')
-            + (badge.ok ? ' is-ok' : ''),
-          text: badge.text,
-        }) : null,
+    el('header', { class: 'home-blade-top' }, [
+      el('img', {
+        class: 'home-blade-logo',
+        attrs: { src: `./assets/clients/${target}.png`, alt: '', width: '28', height: '28' },
+      }),
+      el('div', { class: 'home-blade-title-wrap' }, [
+        el('div', { class: 'home-blade-title-row' }, [
+          el('strong', { class: 'home-blade-name', text: title || CLIENT_NAMES[target] }),
+          badge ? el('span', {
+            class: 'home-blade-tag'
+              + (badge.mono ? ' mono' : '')
+              + (badge.warn ? ' is-warn' : '')
+              + (badge.ok ? ' is-ok' : ''),
+            text: badge.text,
+          }) : null,
+        ]),
+        el('span', { class: 'home-blade-route mono', text: `网关入口 ${routeTag}` }),
       ]),
-      el('div', { class: 'home-blade-status' }, [
-        el('span', { class: `dot ${dot}` }),
-        el('span', { class: 'home-blade-state', text: stateText }),
-        el('span', { class: 'home-blade-sep', attrs: { 'aria-hidden': 'true' }, text: '·' }),
-        el('span', { class: 'home-blade-detail ellipsis', title: detail, text: detail }),
-      ]),
-    ]),
-    el('div', { class: 'home-blade-ctl' }, [
-      ...(buttons || []),
-      el('span', { class: 'home-blade-divider', attrs: { 'aria-hidden': 'true' } }),
       switchNode,
     ]),
-  ]);
-}
-
-function forkManifold(ctx, { gatewayRunning, codexLive, agyLive, orcaLive }) {
-  const { el, icon } = ctx;
-  const anyLive = codexLive || agyLive || orcaLive;
-  const cls = 'home-fork'
-    + (gatewayRunning ? ' is-gateway-ready' : '')
-    + (anyLive ? ' is-bus-live' : '')
-    + (codexLive ? ' is-top-live' : '')
-    + (orcaLive ? ' is-bot-live' : '');
-  const tap = (target, live) => el('div', { class: `home-fork-tap client-${target}${live ? ' is-live' : ''}` }, [
-    el('span', { class: 'home-fork-wire' }),
-    icon('chevronDown', 11),
-  ]);
-  return el('div', { class: cls, attrs: { 'aria-hidden': 'true' } }, [
-    el('span', { class: 'home-fork-in' }),
-    el('span', { class: 'home-fork-spine-up' }),
-    el('span', { class: 'home-fork-spine-down' }),
-    el('span', { class: 'home-fork-hub' }),
-    tap('codex', codexLive),
-    tap('antigravity', agyLive),
-    tap('orca', orcaLive),
+    el('div', { class: 'home-blade-status-box' }, [
+      el('div', { class: 'home-blade-status-line' }, [
+        el('span', { class: `dot ${dot}` }),
+        el('span', { class: 'home-blade-state', text: stateText }),
+      ]),
+      el('div', { class: 'home-blade-detail ellipsis', title: detail, text: detail }),
+    ]),
+    el('div', { class: 'home-blade-metrics' }, [
+      el('div', { class: 'home-blade-metric' }, [
+        el('span', { class: 'home-blade-metric-k', text: '绑定提供商' }),
+        el('strong', { class: 'home-blade-metric-v mono', text: `${providerCount} 个` }),
+      ]),
+      el('div', { class: 'home-blade-metric' }, [
+        el('span', { class: 'home-blade-metric-k', text: '可用模型' }),
+        el('strong', { class: 'home-blade-metric-v mono', text: `${modelCount} 个` }),
+      ]),
+      el('div', { class: 'home-blade-metric is-wide' }, [
+        el('span', { class: 'home-blade-metric-k', text: '默认模型' }),
+        el('span', {
+          class: 'home-blade-metric-v mono ellipsis',
+          title: defaultModel,
+          text: defaultModel || '自动顺位',
+        }),
+      ]),
+    ]),
+    el('footer', { class: 'home-blade-actions' }, buttons || []),
   ]);
 }
 
@@ -793,10 +858,17 @@ function providersCard(ctx) {
     ? el('ul', { class: 'home-provider-list' }, visible.map((provider) => {
       const models = provider.models || [];
       const enabled = models.filter((m) => m.enabled !== false).length;
+      const scopedClients = normalizeClientList(provider.clients);
       return el('li', { class: 'home-provider-row' + (provider.enabled === false ? ' is-off' : '') }, [
         el('span', { class: 'dot ' + (provider.enabled === false ? 'dot-off' : enabled ? 'dot-ok' : 'dot-warn') }),
         el('div', { class: 'home-provider-main' }, [
-          el('span', { class: 'home-provider-name ellipsis', text: provider.name || '(未命名)' }),
+          el('div', { class: 'home-provider-title-line' }, [
+            el('span', { class: 'home-provider-name ellipsis', text: provider.name || '(未命名)' }),
+            el('span', { class: 'home-provider-clients' }, scopedClients.map((cid) => el('span', {
+              class: `client-mini-badge client-${cid}`,
+              text: cid === 'antigravity' ? 'AGY' : CLIENT_NAMES[cid],
+            }))),
+          ]),
           el('span', { class: 'home-provider-url mono ellipsis', title: provider.baseUrl || '', text: provider.baseUrl || '未填写 Base URL' }),
         ]),
         el('span', { class: 'home-provider-count', text: `${enabled}/${models.length} 个模型` }),
@@ -952,9 +1024,10 @@ function codexSplitButton(ctx) {
 async function toggleInject(ctx, next) {
   if (viewState.injectBusy) return;
   const s = chainState(ctx);
+  const codexModels = s.clientScopedCounts.codex;
   if (next) {
-    if (!s.enabledModels) {
-      ctx.toast('没有已启用的模型：请先在「模型」页启用至少一个模型', 'warn');
+    if (!codexModels) {
+      ctx.toast('Codex 暂无已启用的模型：请先在「模型」页或 Codex 工作台启用至少一个模型', 'warn');
       ctx.navigate('models');
       return;
     }
@@ -978,7 +1051,7 @@ async function toggleInject(ctx, next) {
     }
     ctx.markRelaunchNeeded();
     const msg = next
-      ? `已注入 ${s.enabledModels} 个模型，重启 ChatGPT 客户端后生效`
+      ? `已注入 ${codexModels} 个模型，重启 ChatGPT 客户端后生效`
       : '已还原：ChatGPT 回到官方模型';
     ctx.toast(msg, next ? 'ok' : 'warn');
     ctx.logLocal(next ? 'info' : 'warn', msg);

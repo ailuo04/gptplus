@@ -63,7 +63,8 @@ function checkInjection({ text, gatewayState, catalogPath, expected, readFile, a
 async function runHomeDiagnosis({ gateway, codex, injectionEnabled, catalogPath, models, listModels, authConfigPath, readFile = fs.readFileSync }) {
   const steps = [];
   let routableModels = [];
-  const enabled = models.filter((model) => model.enabled && model.slug);
+  const enabled = models.filter((model) =>
+    model.enabled && model.slug && (!Array.isArray(model.assignedClients) || model.assignedClients.includes('codex')));
   const expected = new Set(enabled.map((model) => model.slug));
   const add = (id, state, detail, action) => steps.push({ id, state, detail, ...(action ? { action } : {}) });
   let probe;
