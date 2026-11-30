@@ -24,6 +24,10 @@ const { createPluginManager } = require('./plugin-manager.js');
 const { createImageGeneration } = require('./image-generation.js');
 const { createImagegenSkill } = require('./imagegen-skill.js');
 const { createChatGptPluginRecovery } = require('./chatgpt-plugin-recovery.js');
+const { createConfigFiles } = require('./client-config-files.js');
+const { createClientConfig } = require('./client-config.js');
+const { createAntigravityCli } = require('./antigravity-cli.js');
+const { createOrcaController } = require('./orca-controller.js');
 
 /**
  * @param {{ onStatus?: (s:any)=>void, onLog?: (e:any)=>void, appVersion?: string,
@@ -38,6 +42,7 @@ async function createContext(opts = {}) {
     onWeixinStatus = () => {},
     appVersion = '0.0.0',
     secretStorage = null,
+    clientHome = paths.HOME,
   } = opts;
 
   paths.ensureDirs();
@@ -45,7 +50,10 @@ async function createContext(opts = {}) {
   const store = createStore({ configPath: paths.CONFIG_PATH, secretStorage });
   const network = createSystemProxyFetch({ mode: store.get().network.proxyMode });
   const catalog = createCatalog({ store, paths });
-  const codex = createCodexConfig({ store, catalog, paths });
+  const files = createConfigFiles(paths.BACKUP_DIR);
+  const codexFile = files.file('codex', paths.CODEX_CONFIG_PATH, 'toml');
+  const codex = createCodexConfig({ store, catalog, paths, configFile: codexFile });
+  const clientConfig = createClientConfig({ files, codexFile, home: clientHome });
   const providerClient = createProviderClient({ store, fetchImpl: network });
   const balanceEvents = new Set();
   const providerBalance = createProviderBalanceClient({ fetchImpl: network });
@@ -139,6 +147,8 @@ async function createContext(opts = {}) {
     imageGeneration,
     taskObserver: taskMonitor,
   });
+  const antigravity = createAntigravityCli({ gateway });
+  const orca = createOrcaController({ gateway });
   taskMonitor.start();
 
   function models() {
@@ -166,6 +176,8 @@ async function createContext(opts = {}) {
         reasoning: !!m.reasoning,
         providerEnabled: p.enabled !== false,
         orderKey: modelKey(p.id, modelId),
+        clients: m.hidden !== true && m.enabled !== false && p.enabled !== false
+          ? [config.inject.enabled && 'codex', config.antigravity.enabled && 'antigravity', config.orca.enabled && 'orca'].filter(Boolean) : [],
       });
     }
     return out;
@@ -191,6 +203,8 @@ async function createContext(opts = {}) {
         startedAt: gw.startedAt || null,
       },
       modelLimits: cfg.modelLimits,
+      antigravity: cfg.antigravity,
+      orca: cfg.orca,
       inject: {
         enabled: !!cfg.inject.enabled,
         catalogPath: cfg.inject.catalogPath || null,
@@ -323,6 +337,9 @@ async function createContext(opts = {}) {
     store,
     catalog,
     codex,
+    clientConfig,
+    antigravity,
+    orca,
     providerClient,
     network,
     gateway,

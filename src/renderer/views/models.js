@@ -1,6 +1,8 @@
 // 模型页：把「提供商 → 本地网关 → ChatGPT 模型选择器」这条链路摆在一个界面里，
 // 链路末端的开关就是注入总开关；下面的选择器决定客户端默认用哪个模型。
 
+import { CLIENT_NAMES } from './client-ui.js';
+
 const viewState = {
   filter: '',
   onlyEnabled: false,
@@ -389,6 +391,9 @@ function modelTable(ctx, models, defaultModel) {
         el('div', { class: 'cell-label' }, [
           el('span', { class: 'cell-label-text', title: m.label || m.modelId, text: m.label || m.modelId }),
           m.isNew ? el('span', { class: 'chip chip-warn', text: '新增' }) : null,
+          ...(m.clients || []).filter((client) => Object.hasOwn(CLIENT_NAMES, client)).map((client) => el('span', {
+            class: `client-model-tag client-${client}`, title: `已分发至 ${CLIENT_NAMES[client]}`, text: CLIENT_NAMES[client],
+          })),
         ]),
         el('div', { class: 'cell-slug' }, [
           el('span', { class: 'slug-text', title: m.slug, text: m.slug }),

@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const KNOWN_CLIENTS = new Set(['codex', 'antigravity', 'orca', 'peer', 'weixin', 'diagnostic']);
 
 function isUsageRecord(entry) {
   if (!entry || typeof entry !== 'object' || !Number.isFinite(Number(entry.at))) return false;
@@ -73,13 +74,19 @@ function createUsageStore({ usagePath, trendPath } = {}) {
     const current = trend.get(day) || { day, tokens: 0, requests: 0 };
     current.tokens += tokenCount(entry);
     current.requests += 1;
+    if (KNOWN_CLIENTS.has(entry.client)) {
+      current.clients ||= {};
+      const count = current.clients[entry.client] ||= { tokens: 0, requests: 0 };
+      count.tokens += tokenCount(entry);
+      count.requests++;
+    }
     trend.set(day, current);
   }
 
   function trendRows() {
     return [...trend.values()]
       .sort((a, b) => a.day.localeCompare(b.day))
-      .map((row) => ({ day: row.day, tokens: row.tokens, requests: row.requests }));
+      .map((row) => ({ ...row, ...(row.clients ? { clients: structuredClone(row.clients) } : {}) }));
   }
 
   function persistTrend() {
@@ -100,7 +107,9 @@ function createUsageStore({ usagePath, trendPath } = {}) {
         const tokens = Number(row?.tokens);
         const requests = Number(row?.requests);
         if (/^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(tokens) && Number.isFinite(requests)) {
-          trend.set(day, { day, tokens: Math.max(0, tokens), requests: Math.max(0, requests) });
+          const clients = Object.fromEntries(Object.entries(row.clients || {}).filter(([key, value]) => KNOWN_CLIENTS.has(key)
+            && Number.isFinite(value?.tokens) && value.tokens >= 0 && Number.isFinite(value?.requests) && value.requests >= 0));
+          trend.set(day, { day, tokens: Math.max(0, tokens), requests: Math.max(0, requests), ...(Object.keys(clients).length ? { clients } : {}) });
         }
       }
       return trend.size > 0 || Array.isArray(parsed);

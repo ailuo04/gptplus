@@ -19,6 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { atomicWrite, validateConfig } = require('./client-config-files.js');
 
 const MANAGED_KEYS = ['model', 'model_provider', 'model_catalog_json'];
 const PROVIDER_ID = 'gptplus';
@@ -234,28 +235,12 @@ function stamp(date = new Date()) {
   );
 }
 
-function atomicWrite(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`;
-  try {
-    fs.writeFileSync(tmp, text, 'utf8');
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
-}
-
 // ---------------------------------------------------------------- 工厂
 
 /**
  * @param {{ store:any, catalog?:any, paths?:any }} deps
  */
-function createCodexConfig({ store, catalog, paths } = {}) {
+function createCodexConfig({ store, catalog, paths, configFile } = {}) {
   const fallback = require('./paths.js');
   const p = paths && typeof paths === 'object' ? paths : {};
   const codexConfigPath = p.CODEX_CONFIG_PATH || fallback.CODEX_CONFIG_PATH;
@@ -291,7 +276,7 @@ function createCodexConfig({ store, catalog, paths } = {}) {
 
   function saveState(state) {
     fs.mkdirSync(backupDir, { recursive: true });
-    fs.writeFileSync(statePath(), JSON.stringify(state, null, 2) + '\n', 'utf8');
+    atomicWrite(statePath(), JSON.stringify(state, null, 2) + '\n');
   }
 
   function clearState() {
@@ -353,6 +338,7 @@ function createCodexConfig({ store, catalog, paths } = {}) {
 
   /** @returns {string} 备份文件路径；文件不存在时返回 '' */
   function backup() {
+    if (configFile) return configFile.snapshot(undefined, readState());
     if (!fs.existsSync(codexConfigPath)) return '';
     const text = readText();
     fs.mkdirSync(backupDir, { recursive: true });
@@ -536,13 +522,11 @@ function createCodexConfig({ store, catalog, paths } = {}) {
         return { changed: false, backupPath: '' };
       }
 
+      validateConfig('toml', text);
       // 注入前文件并不存在、还原后又空了：把我们创建的空文件删掉
       if (text === '' && !existedBefore) {
-        try {
-          fs.rmSync(codexConfigPath, { force: true });
-        } catch {
-          /* ignore */
-        }
+        backup();
+        fs.rmSync(codexConfigPath, { force: true });
         clearState();
         return { changed: true, backupPath: '' };
       }
@@ -640,7 +624,7 @@ function createCodexConfig({ store, catalog, paths } = {}) {
       configPath: path.resolve(codexConfigPath),
       catalogPath: target || null,
       fixEol,
-      fileExisted,
+      fileExisted: previousState?.fileExisted ?? fileExisted,
       keys: record,
     };
 
@@ -650,6 +634,7 @@ function createCodexConfig({ store, catalog, paths } = {}) {
       return { changed: false, backupPath: '' };
     }
 
+    validateConfig('toml', text);
     const backupPath = backup();
     atomicWrite(codexConfigPath, text);
     try {
@@ -665,6 +650,12 @@ function createCodexConfig({ store, catalog, paths } = {}) {
     backup,
     applyInjection,
     isInjected,
+    restoreSnapshot(id, revision) {
+      const restored = configFile.restore(id, revision, readState());
+      if (restored.meta && restored.meta.configPath === path.resolve(codexConfigPath)) saveState(restored.meta);
+      else clearState();
+      return { enabled: isInjected(), defaultModel: validateConfig('toml', restored.text).model || null };
+    },
     // 附加只读信息（非契约字段，方便排障）
     configPath: codexConfigPath,
     backupDir,

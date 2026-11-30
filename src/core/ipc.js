@@ -192,6 +192,8 @@ function registerIpc(deps) {
     return publish();
   };
 
+  require('./client-ipc.js').registerClientIpc({ handle, ctx, dialog, publish });
+
   // ---- 状态 ----
   const pluginWithRuntime = (plugin) => plugin?.id === 'custom-imagegen'
     ? { ...plugin, imageStatus: ctx.imagegenSkill?.status?.() || null }

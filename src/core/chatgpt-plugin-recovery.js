@@ -258,7 +258,8 @@ function createChatGptPluginRecovery({ codexHome, configPath, appDir, backup } =
 
   function writeChanged(before, text) {
     if (text === before.text) return { changed: false, backupPath: '' };
-    const backupPath = before.exists ? backup() : '';
+    require('./client-config-files.js').validateConfig('toml', text);
+    const backupPath = backup();
     const current = readFile(configPath);
     if (current.exists !== before.exists || current.text !== before.text) {
       throw new Error('Codex 配置在修复期间发生变化，未覆盖新内容，请重试。');

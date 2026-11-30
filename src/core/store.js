@@ -357,6 +357,12 @@ function normalizeConfig(raw) {
           ? chatgpt.executablePath.trim()
           : null,
     },
+    antigravity: { enabled: src.antigravity?.enabled === true },
+    orca: {
+      enabled: src.orca?.enabled === true,
+      executablePath: typeof src.orca?.executablePath === 'string' ? src.orca.executablePath.trim() : '',
+      defaultAgent: src.orca?.defaultAgent === 'antigravity' ? 'antigravity' : 'codex',
+    },
     startup: {
       target: normalizeStartupTarget(startup.target),
     },

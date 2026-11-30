@@ -151,11 +151,16 @@ function createImagegenSkill({ codexHome, configPath, appConfigPath, backup } = 
     }
     if (original !== next) changes.push({ file: configPath, previous: original, next });
     if (!changes.length) return { changed: false, rollback() {} };
+    if (original !== next) require('./client-config-files.js').validateConfig('toml', next);
     const backupPath = original !== next ? backup() : '';
     const applied = [];
     function rollback() {
       for (const change of applied) if (read(change.file) !== change.next) throw new Error('生图配置在回退前被外部修改，未覆盖；请检查备份');
       for (const change of applied.slice().reverse()) {
+        if (change.file === configPath) {
+          if (change.previous !== null) require('./client-config-files.js').validateConfig('toml', change.previous);
+          backup();
+        }
         if (change.previous === null) fs.rmSync(change.file, { force: true });
         else atomicWrite(change.file, change.previous);
       }

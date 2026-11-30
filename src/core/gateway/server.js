@@ -720,8 +720,16 @@ function createGateway(deps = {}) {
       return;
     }
 
-    if (path === '/v1/models' && method === 'GET') {
-      const data = router.listModels().map((model) => ({
+    const channel = /^\/(antigravity|orca)(\/v1\/(?:models|chat\/completions|responses|messages))$/.exec(path);
+    const client = channel?.[1];
+    const routePath = channel?.[2] || path;
+    const localClient = ['127.0.0.1', '::1'].includes(String(req.socket.remoteAddress || '').replace(/^::ffff:/, ''));
+    if (client && (!localClient || !effectiveToken() || req.headers.origin || configSnapshot()[client]?.enabled !== true)) {
+      sendError(res, 403, '客户端通道未启用或缺少本机访问令牌', 'permission_error');
+      return;
+    }
+    if (routePath === '/v1/models' && method === 'GET') {
+      const data = router.listModels().filter((model) => !client || model.enabled).map((model) => ({
         id: model.slug,
         object: 'model',
         created: 0,
@@ -735,9 +743,9 @@ function createGateway(deps = {}) {
       return;
     }
 
-    const protocol = protocolFromPath(path);
+    const protocol = protocolFromPath(routePath);
     if (protocol && method === 'POST') {
-      await handleResponses(req, res, { protocol });
+      await handleResponses(req, res, { protocol, client });
       return;
     }
 
@@ -779,9 +787,12 @@ function createGateway(deps = {}) {
     return status === 400 || status === 422 || (status >= 500 && status <= 599);
   }
 
-  async function handleResponses(req, res, { peerRequest = false, protocol = 'responses' } = {}) {
+  async function handleResponses(req, res, { peerRequest = false, protocol = 'responses', client } = {}) {
     const startedMono = performance.now();
     const userAgent = req.headers['user-agent'];
+    const source = client || (peerRequest ? 'peer' : isWeixinGatewayRequest(req) ? 'weixin'
+      : userAgent === 'gptplus-diagnostics' ? 'diagnostic'
+      : /^(?:codex(?:[_/ -]|$)|chatgpt(?:[/ -]|$))/i.test(String(userAgent || '')) ? 'codex' : 'unknown');
     state.requests += 1;
 
     let body;
@@ -809,10 +820,10 @@ function createGateway(deps = {}) {
     const requestedModel = body && body.model != null ? String(body.model) : '';
     const route = peerRequest ? router.resolveLocalModelId(requestedModel) : router.resolve(requestedModel);
     const slug = peerRequest && route.ok ? route.slug : requestedModel;
-    if (!route.ok) {
+    if (!route.ok || (client && (!route.enabled || !route.declared))) {
       if (peerRequest) sendPeerError(res, 404, 'MODEL_NOT_FOUND', '共享端未发布该模型');
-      else sendProtocolError(404, route.reason);
-      logEntry({ level: 'warn', msg: peerRequest ? '对等端请求了未发布模型' : route.reason, status: 404, model: slug });
+      else sendProtocolError(404, route.reason || '该模型未对当前通道开放');
+      logEntry({ level: 'warn', msg: peerRequest ? '对等端请求了未发布模型' : route.reason || '模型未启用', status: 404, model: slug, client: source });
       return;
     }
 
@@ -850,6 +861,7 @@ function createGateway(deps = {}) {
       providerName: route.providerName,
       model: slug,
       upstreamModel: route.modelId,
+      client: source,
       ...(sessionId ? { sessionId } : {}),
     };
     const requestedEffort = typeof body?.reasoning?.effort === 'string' && body.reasoning.effort.trim()
@@ -858,7 +870,7 @@ function createGateway(deps = {}) {
     logEntry({ level: 'info', msg: `开始请求 ${slug}`, ...baseLog, status: 0 });
 
     const diagnosticProbe = !peerRequest && req.headers['user-agent'] === 'gptplus-diagnostics';
-    const observeTask = !peerRequest && !diagnosticProbe && !isWeixinGatewayRequest(req)
+    const observeTask = !client && !peerRequest && !diagnosticProbe && !isWeixinGatewayRequest(req)
       && !!taskObserver && taskObserver.turnRequest !== undefined;
     let turnInfo = null;
     if (observeTask && typeof taskObserver.turnRequest === 'function') {
@@ -1356,6 +1368,7 @@ function createGateway(deps = {}) {
     stop,
     stopSync,
     getState,
+    authHeaders,
     autoStart,
     probe,
     probeModel,

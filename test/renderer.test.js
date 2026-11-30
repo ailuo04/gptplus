@@ -31,8 +31,8 @@ const APP = path.join(RENDERER, 'app.js');
 const HTML = path.join(RENDERER, 'index.html');
 const CSS = path.join(RENDERER, 'styles.css');
 
-const VIEW_FILES = ['home.js', 'providers.js', 'models.js', 'usage.js', 'plugins.js', 'settings.js', 'weixin.js'];
-const JS_FILES = ['app.js', 'request-status.js', ...VIEW_FILES.map((f) => path.join('views', f))];
+const VIEW_FILES = ['home.js', 'providers.js', 'models.js', 'usage.js', 'plugins.js', 'settings.js', 'weixin.js', 'codex.js', 'antigravity.js', 'orca.js'];
+const JS_FILES = ['app.js', 'request-status.js', ...fs.readdirSync(VIEWS).filter((f) => f.endsWith('.js')).map((f) => path.join('views', f))];
 
 function read(file) {
   // Windows 上 core.autocrlf=true 会把工作区里的部分文件换成 CRLF，而下面按 '\n'
@@ -137,13 +137,13 @@ test('app.js 引用的每个 DOM id 都存在于 index.html', () => {
 test('微信连接作为插件市场配置子页，不占用侧栏主导航', () => {
   const html = read(HTML);
   const navViews = [...html.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.deepEqual(navViews, ['home', 'models', 'plugins', 'providers', 'settings', 'usage'], '侧栏不应保留微信连接独立入口');
+  assert.deepEqual(navViews, ['clients', 'home', 'models', 'plugins', 'providers', 'settings', 'usage'], '侧栏只显示一个客户端入口，且不显示微信连接');
   assert.doesNotMatch(html, /data-view="weixin"/, '微信连接只能从插件市场配置入口进入');
 
   const src = read(APP);
   const metaBlock = src.slice(src.indexOf('const VIEW_META'), src.indexOf('function renderChrome'));
   const metaViews = [...metaBlock.matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(metaViews, [...navViews, 'weixin'].sort(), '微信连接应保留为插件市场的配置子页');
+  assert.deepEqual(metaViews, ['antigravity', 'codex', 'home', 'models', 'orca', 'plugins', 'providers', 'settings', 'usage', 'weixin'], '保留原有独立视图及其路由');
   assert.match(src, /state\.view === 'weixin' \? 'plugins' : state\.view/, '进入微信配置页时应保持插件市场导航高亮');
   assert.match(src, /view: 'home'/, '主页应是默认打开的第一个视图');
 });
@@ -265,15 +265,14 @@ function importsOf(src) {
   return list;
 }
 
-test('views/*.js 导出的每个符号都被 app.js import 使用', () => {
-  const appSrc = read(APP);
-  const appImported = new Set(importsOf(appSrc).flatMap((i) => i.names));
+test('views/*.js 导出的每个符号都被渲染层 import 使用', () => {
+  const appImported = new Set(allRendererJs().flatMap(({ src }) => importsOf(src).flatMap((i) => i.names)));
 
   for (const file of VIEW_FILES) {
     const names = exportedNames(read(path.join(VIEWS, file)));
     assert.ok(names.size > 0, `${file} 必须导出渲染函数`);
     for (const name of names) {
-      assert.ok(appImported.has(name), `${file} 导出了 ${name}，但 app.js 没有 import 它`);
+      assert.ok(appImported.has(name), `${file} 导出了 ${name}，但渲染层没有 import 它`);
     }
   }
 });
@@ -306,6 +305,9 @@ test('视图渲染函数的签名统一为 (root, ctx, actions)', () => {
     ['plugins.js', 'renderPlugins'],
     ['settings.js', 'renderSettings'],
     ['weixin.js', 'renderWeixin'],
+    ['codex.js', 'renderCodex'],
+    ['antigravity.js', 'renderAntigravity'],
+    ['orca.js', 'renderOrca'],
   ];
   const appSrc = read(APP);
   for (const [file, fn] of expected) {
@@ -1007,23 +1009,24 @@ test('提供商表单支持多模型行与从 /models 拉取', () => {
   assert.match(cssSrc, /\.provider-file-drop-card\s*\{[\s\S]*?width:\s*min\(356px, 100%\);[\s\S]*?backdrop-filter:\s*blur\(28px\) saturate\(155%\)/, '提示必须使用紧凑尺寸的液态玻璃卡片');
 });
 
-test('设置页覆盖网关、探活、目录与还原注入', () => {
+test('设置页覆盖网关与探活，Codex 页承接目录与还原注入', () => {
   const src = read(path.join(VIEWS, 'settings.js'));
+  const codex = read(path.join(VIEWS, 'codex.js'));
   assert.match(src, /setGateway/, '设置页必须调用 setGateway');
   assert.match(src, /probeGateway/, '设置页必须调用 probeGateway');
-  assert.match(src, /openCodexFolder/, '设置页必须调用 openCodexFolder');
-  assert.match(src, /setInject\(\{\s*enabled:\s*false\s*\}\)/, '必须有还原注入动作');
-  assert.match(src, /setModelLimits/, '设置页必须调用 setModelLimits');
+  assert.match(codex, /openCodexFolder/, 'Codex 页必须调用 openCodexFolder');
+  assert.match(codex, /setInject\(\{\s*enabled:\s*false\s*\}\)/, '必须有还原注入动作');
+  assert.match(codex, /setModelLimits/, 'Codex 页必须调用 setModelLimits');
   assert.match(src, /checkForUpdates/, '设置页必须提供手动检查更新入口');
   assert.match(src, /startUpdateDownload/, '设置页必须提供手动安装更新入口');
   assert.match(src, /listRollbackReleases/, '设置页必须提供历史版本列表入口');
   assert.match(src, /rollbackToVersion/, '设置页必须提供指定版本回退入口');
   assert.match(src, /pendingRollback/, '回退必须先选择版本再确认');
   assert.match(src, /initialCheckDelaySeconds \|\| 20.*秒首次检查/, '设置页必须展示启动后 20 秒首次检查');
-  assert.match(src, /上下文窗口 Token/, '设置页必须提供上下文窗口设置');
-  assert.match(src, /自动压缩阈值 Token/, '设置页必须提供自动压缩设置');
-  assert.match(src, /codex\.configPath/, '需要展示 codex.configPath');
-  assert.match(src, /catalogPath/, '需要展示 catalogPath');
+  assert.match(codex, /上下文窗口 Token/, '必须提供上下文窗口设置');
+  assert.match(codex, /自动压缩阈值 Token/, '必须提供自动压缩设置');
+  assert.match(codex, /codex\.configPath/, '需要展示 codex.configPath');
+  assert.match(codex, /catalogPath/, '需要展示 catalogPath');
   assert.doesNotMatch(src, /网络与代理|setNetwork|跟随系统代理/, '设置页不应再承载网络代理切换');
 });
 
@@ -1605,12 +1608,16 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     assert.match(settingsText, /本地网关/, '设置页应有网关卡片');
     assert.match(settingsText, /探活/, '设置页应有探活按钮');
     assert.doesNotMatch(settingsText, /网络与代理|跟随系统代理/, '设置页不应显示网络代理选择');
-    assert.match(settingsText, /C:\\Users\\ailuo\\\.codex\\config\.toml/, '应显示 codex.configPath');
-    assert.match(settingsText, /model-catalog\.json/, '应显示 catalogPath');
+    const { renderCodex } = await import(pathToFileURL(path.join(tmp, 'views', 'codex.js')).href);
+    const codexRoot = new FakeNode('main');
+    renderCodex(codexRoot, settingsCtx, new FakeNode('div'));
+    const codexText = codexRoot.allText();
+    assert.match(codexText, /C:\\Users\\ailuo\\\.codex\\config\.toml/, '应显示 codex.configPath');
+    assert.match(codexText, /model-catalog\.json/, '应显示 catalogPath');
     assert.match(settingsText, /C:\\Users\\ailuo\\\.gptplus\\config\.json/, '关于页应显示 gpt++ 配置绝对路径');
     assert.match(settingsText, /C:\\Users\\ailuo\\\.gptplus\\backups/, '关于页应显示备份目录绝对路径');
-    assert.match(settingsText, /还原注入/, '应有还原注入按钮');
-    assert.match(settingsText, /打开 Codex 目录/, '应有打开目录按钮');
+    assert.match(codexText, /还原注入/, '应有还原注入按钮');
+    assert.match(codexText, /打开 Codex 目录/, '应有打开目录按钮');
     assert.equal(settingsText.includes('tok-abcdef123456'), false, '网关令牌默认也要打码');
 
     const updateState = fixtureState({
@@ -1640,9 +1647,9 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
 
     settingsCtx.state.relaunchNeeded = true;
     const pendingSettingsRoot = new FakeNode('main');
-    settingsMod.renderSettings(pendingSettingsRoot, settingsCtx, new FakeNode('div'));
-    assert.match(pendingSettingsRoot.allText(), /配置已修改，需要重启 ChatGPT 客户端后生效/, '配置修改后设置页必须显示强警示');
-    assert.match(pendingSettingsRoot.allText(), /左侧红色“重启 ChatGPT”/, '设置页必须引导用户点击红色重启按钮');
+    renderCodex(pendingSettingsRoot, settingsCtx, new FakeNode('div'));
+    assert.match(pendingSettingsRoot.allText(), /配置已修改，需要重启 ChatGPT 客户端后生效/, '配置修改后 Codex 页必须显示强警示');
+    assert.match(pendingSettingsRoot.allText(), /左侧红色“重启 ChatGPT”/, 'Codex 页必须引导用户点击红色重启按钮');
 
     // --- 缓存统计 ---
     const usageCtx = makeCtx(appMod, fixtureState({ logs: [{
@@ -1697,7 +1704,9 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     const text = root.allText();
     assert.match(text, /1 · 提供商/, '首屏必须有提供商节点');
     assert.match(text, /2 · 本地网关/, '首屏必须有本地网关节点');
-    assert.match(text, /3 · ChatGPT 客户端/, '首屏必须有 ChatGPT 客户端节点');
+    assert.match(text, /3A · Codex \/ ChatGPT/, '首屏必须有 Codex 客户端节点');
+    assert.match(text, /3B · Antigravity CLI/, '首屏必须有 Antigravity 客户端节点');
+    assert.match(text, /3C · Orca/, '首屏必须有 Orca 客户端节点');
     assert.match(text, /2 个/, '提供商节点应显示真实数量');
     assert.match(text, /运行中 :18120/, '网关节点应显示运行状态与端口');
     assert.match(text, /127\.0\.0\.1:18120/, '网关节点应显示本地地址');
@@ -1707,7 +1716,7 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     assert.match(text, /成功率/, '今日流量应展示成功率');
     assert.match(text, /50%/, '今日成功率应包含失败请求');
     assert.match(text, /梦幻API/, '提供商清单应列出真实提供商');
-    assert.equal(root.find('switch').length, 1, '首屏只应有一个注入总开关');
+    assert.equal(root.find('switch').length, 3, '三条线路各有独立开关');
     assert.equal(root.find('switch')[0].getAttribute('aria-checked'), 'true', '注入开启时开关应处于开态');
 
     // 主按钮 = 添加提供商；注入开关走 setInject
@@ -2205,6 +2214,112 @@ function type(node, value) {
   node.value = value;
   for (const fn of node.listeners.input || []) fn({ target: node });
 }
+
+test('客户端下拉框与页面标题同在左侧，操作按钮独立在右侧', () => {
+  const header = read(HTML).match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
+  assert.match(header, /<div class="topbar-text">\s*<h1 id="view-title">[^<]*<\/h1>\s*<p id="view-sub">[^<]*<\/p>\s*<div id="client-picker"[^>]*\bhidden><\/div>\s*<\/div>\s*<div class="topbar-actions" id="view-actions">/);
+});
+
+test('带图标的选择器展示当前项和各选项，键盘可以切换', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    installFakeDom();
+    const changed = [];
+    const picker = app.createSelectPicker(app, {
+      value: 'codex',
+      options: [
+        { value: 'codex', label: 'Codex / ChatGPT', imageSrc: './assets/codex.png' },
+        { value: 'orca', label: 'Orca', imageSrc: './assets/orca.png' },
+      ],
+      onChange: (value) => changed.push(value),
+    });
+    assert.deepEqual(picker.findTag('img').map((img) => img.getAttribute('src')),
+      ['./assets/codex.png', './assets/codex.png', './assets/orca.png']);
+    const trigger = byAttr(picker, 'role', 'combobox')[0];
+    const press = (key) => trigger.listeners.keydown[0]({ key, preventDefault() {} });
+    click(trigger);
+    press('ArrowDown');
+    press('Enter');
+    assert.deepEqual(changed, ['orca']);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(trigger.findTag('img')[0].getAttribute('src'), './assets/orca.png');
+    const options = byAttr(picker, 'role', 'option');
+    assert.equal(options[0].lastElementChild.classList.contains('is-selected'), false);
+    assert.equal(options[1].lastElementChild.classList.contains('is-selected'), true);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('三个客户端先展示连接总览，再显示本机设置及专属功能', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    installFakeDom();
+    for (const [view, render, label, feature] of [
+      ['codex', 'renderCodex', 'Codex 网关通道', 'MCP 服务器'],
+      ['antigravity', 'renderAntigravity', 'Antigravity 网关通道', '工作区与规则'],
+      ['orca', 'renderOrca', 'Orca 网关通道', '工作树与会话'],
+    ]) {
+      const module = await import(pathToFileURL(path.join(tmp, 'views', `${view}.js`)).href);
+      const ctx = makeCtx(app, fixtureState({ view }));
+      const root = new FakeNode('main');
+      const actions = new FakeNode('div');
+      module[render](root, ctx, actions);
+      const headings = root.children.map((panel) => panel.findTag('h2')[0]?.textContent);
+      assert.deepEqual(headings.slice(0, 2), ['连接总览', '本机设置'], view);
+      assert.ok(headings.slice(2).includes(feature), view);
+      assert.equal(byAttr(root.children[0], 'aria-label', label).length, 1, view);
+      assert.equal(actions.children[0].textContent, '刷新', view);
+    }
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('新客户端未安装时显示原因并禁用启动；按来源筛选只保留命中的请求与 Token', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, agy, orca, usage] = await Promise.all([load('app.js'), load('views/antigravity.js'), load('views/orca.js'), load('views/usage.js')]);
+    installFakeDom();
+    const ctx = makeCtx(app, fixtureState({ logs: [
+      { at: Date.now(), final: true, status: 200, model: 'from-agy', client: 'antigravity', tokens: { total_tokens: 13 } },
+      { at: Date.now(), final: true, status: 200, model: 'from-orca', client: 'orca', tokens: { total_tokens: 27 } },
+    ] }));
+    ctx.state.agyRuntime = { installed: false, error: '未找到 agy.exe' };
+    ctx.state.orcaData = { runtime: { installed: false, error: '未找到 Orca CLI' } };
+    const root = new FakeNode('main');
+    const actions = new FakeNode('div');
+    agy.renderAntigravity(root, ctx, actions);
+    assert.match(root.allText(), /未找到 agy.exe/);
+    assert.equal(buttonsWithText(actions, '选目录启动 agy')[0].disabled, true);
+    orca.renderOrca(root, ctx, actions);
+    assert.match(root.allText(), /未找到 Orca CLI/);
+    assert.equal(buttonsWithText(actions, '唤起 Orca')[0].disabled, true);
+    ctx.renderCurrent = () => usage.renderUsage(root, ctx, actions);
+    ctx.renderCurrent();
+    const picker = byAttr(root, 'aria-label', '客户端来源').find((node) => node.tagName === 'SELECT');
+    picker.value = 'orca';
+    for (const handler of picker.listeners.change) handler({ target: picker });
+    assert.match(root.allText(), /共 1 次请求/);
+    assert.match(root.allText(), /总 Token27/);
+    assert.match(root.allText(), /from-orca/);
+    assert.doesNotMatch(root.allText(), /from-agy/);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
 async function flush() {
   for (let i = 0; i < 8; i += 1) await new Promise((r) => setImmediate(r));
@@ -2963,8 +3078,9 @@ test('设置页：端口校验 / 网关开关 / 探活 / 还原注入都能走�
     await flush();
     assert.deepEqual(callsOf(ctx, 'setGateway')[1], ['setGateway', { port: 19999 }], '合法端口应提交');
 
+    const { renderCodex } = await import(pathToFileURL(path.join(tmp, 'views', 'codex.js')).href);
     const limitsRoot = new FakeNode('main');
-    settingsMod.renderSettings(limitsRoot, ctx, new FakeNode('div'));
+    renderCodex(limitsRoot, ctx, new FakeNode('div'));
     type(byAttr(limitsRoot, 'aria-label', '上下文窗口 Token')[0], '272000');
     type(byAttr(limitsRoot, 'aria-label', '自动压缩阈值 Token')[0], '244800');
     click(buttonsWithText(limitsRoot, '保存上下文设置')[0]);
@@ -2972,7 +3088,7 @@ test('设置页：端口校验 / 网关开关 / 探活 / 还原注入都能走�
     assert.deepEqual(callsOf(ctx, 'setModelLimits')[0], ['setModelLimits', { contextWindow: 272000, autoCompactTokenLimit: 244800 }]);
 
     const invalidLimitsRoot = new FakeNode('main');
-    settingsMod.renderSettings(invalidLimitsRoot, ctx, new FakeNode('div'));
+    renderCodex(invalidLimitsRoot, ctx, new FakeNode('div'));
     type(byAttr(invalidLimitsRoot, 'aria-label', '上下文窗口 Token')[0], '1000');
     click(buttonsWithText(invalidLimitsRoot, '保存上下文设置')[0]);
     await flush();
@@ -2984,9 +3100,9 @@ test('设置页：端口校验 / 网关开关 / 探活 / 还原注入都能走�
     assert.equal(callsOf(ctx, 'probeGateway').length, 1, '探活应调用 probeGateway');
 
     // 还原注入（两步确认）
-    click(buttonsWithText(rerendered, '还原注入')[0]);
+    click(buttonsWithText(invalidLimitsRoot, '还原注入')[0]);
     const confirmRoot = new FakeNode('main');
-    settingsMod.renderSettings(confirmRoot, ctx, new FakeNode('div'));
+    renderCodex(confirmRoot, ctx, new FakeNode('div'));
     assert.match(confirmRoot.allText(), /官方模型立刻恢复/, '还原注入需要二次确认');
     click(buttonsWithText(confirmRoot, '确认还原')[0]);
     await flush();
@@ -3456,7 +3572,7 @@ test('使用量页：时间范围与请求记录显示条数会真实生效并�
       return classes.includes('usage-table-row') && !classes.includes('usage-table-head');
     });
     const recentHeader = () => findNodes(root, (node) => String(node.className || '').split(/\s+/).includes('usage-recent-head'))[0];
-    const selects = () => root.findTag('select');
+    const selects = () => root.findTag('select').filter((node) => node.getAttribute('aria-label') !== '客户端来源');
     const change = (node, value) => {
       node.value = value;
       for (const handler of node.listeners.change || []) handler({ target: node });

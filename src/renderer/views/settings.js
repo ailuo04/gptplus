@@ -1,4 +1,4 @@
-// 设置页：本地网关（开关/端口/探活/令牌）、Codex 配置写入情况与还原注入。
+// 共享设置：网关、对等共享、软件更新与数据位置。
 
 import { createSelectPicker } from '../app.js';
 
@@ -6,14 +6,9 @@ const viewState = {
   portDraft: null,
   portError: '',
   gatewayBusy: false,
-  limitsDraft: null,
-  limitsError: '',
-  limitsBusy: false,
   probe: null,
   probing: false,
   revealedToken: false,
-  pendingRestore: false,
-  restoreBusy: false,
   rollbackBusy: false,
   pendingRollback: '',
   updateIntervalDraft: null,
@@ -26,7 +21,6 @@ export function renderSettings(root, ctx, actions) {
   const { el, icon, state } = ctx;
   const gateway = state.gateway || (state.status && state.status.gateway) || {};
   const inject = state.inject || (state.status && state.status.inject) || { enabled: false, catalogPath: null, defaultModel: null };
-  const modelLimits = state.modelLimits || (state.status && state.status.modelLimits) || { contextWindow: 1_000_000, autoCompactTokenLimit: null };
   const codex = (state.status && state.status.codex) || {};
   const paths = (state.status && state.status.paths) || {};
   const peer = state.peer || { sharing: { enabled: false, clients: [], localModels: [] }, remoteSync: { enabled: false, intervalMinutes: 60, connections: [], sources: [] } };
@@ -47,10 +41,8 @@ export function renderSettings(root, ctx, actions) {
 
   root.replaceChildren(
     updateCard(ctx),
-    modelLimitsCard(ctx, { modelLimits, inject }),
     gatewayCard(ctx, { gateway, codex }),
     peerSummaryCard(ctx, peer),
-    injectCard(ctx, { inject, codex }),
     aboutCard(ctx, { gateway, codex, inject, paths }),
   );
 }
@@ -477,80 +469,6 @@ function rollbackCard(ctx) {
 }
 
 // ============ 模型上下文 ============
-function modelLimitsCard(ctx, { modelLimits, inject }) {
-  const { el, icon } = ctx;
-  const needsRelaunch = !!ctx.state.relaunchNeeded;
-  if (!viewState.limitsDraft) viewState.limitsDraft = {
-    contextWindow: String(modelLimits.contextWindow ?? ''),
-    autoCompactTokenLimit: modelLimits.autoCompactTokenLimit == null ? '' : String(modelLimits.autoCompactTokenLimit),
-  };
-  const draft = viewState.limitsDraft;
-
-  const contextInput = el('input', {
-    class: 'input mono',
-    type: 'number',
-    value: draft.contextWindow,
-    attrs: { min: '1024', max: '100000000', step: '1', 'aria-label': '上下文窗口 Token', style: 'width:150px' },
-    on: { input: (e) => { draft.contextWindow = e.target.value; viewState.limitsError = ''; } },
-  });
-
-  const compactInput = el('input', {
-    class: 'input mono',
-    type: 'number',
-    value: draft.autoCompactTokenLimit,
-    attrs: { min: '1024', max: String(draft.contextWindow || 1_000_000), step: '1', placeholder: '留空 = 客户端默认', 'aria-label': '自动压缩阈值 Token', style: 'width:150px' },
-    on: { input: (e) => { draft.autoCompactTokenLimit = e.target.value; viewState.limitsError = ''; } },
-  });
-
-  const contextValue = Number(draft.contextWindow);
-  const compactValue = draft.autoCompactTokenLimit === '' ? null : Number(draft.autoCompactTokenLimit);
-  const ratio = Number.isSafeInteger(contextValue) && contextValue > 0 && Number.isSafeInteger(compactValue)
-    ? `约 ${Math.round((compactValue / contextValue) * 100)}%`
-    : '未启用自动压缩';
-
-  return el('section', { class: 'card' }, [
-    el('header', { class: 'card-head' }, [
-      icon('box', 14),
-      el('span', { class: 'card-title', text: '模型上下文' }),
-      el('span', { class: 'card-desc', text: '统一作用于所有注入模型，声明给 ChatGPT 客户端' }),
-    ]),
-    el('div', { class: 'card-body' }, [
-      el('div', { class: 'setting' }, [
-        el('div', { class: 'setting-main' }, [
-          el('div', { class: 'setting-title', text: '上下文窗口 Token' }),
-          el('div', { class: 'setting-desc', text: '仅声明客户端上下文，不改变模型实际能力。建议不超过最小模型的真实上限。' }),
-        ]),
-        el('div', { class: 'setting-ctl' }, [contextInput]),
-      ]),
-      el('div', { class: 'setting' }, [
-        el('div', { class: 'setting-main' }, [
-          el('div', { class: 'setting-title', text: '自动压缩阈值 Token' }),
-          el('div', { class: 'setting-desc', text: `必须小于上下文窗口；留空使用客户端默认值。当前：${ratio}` }),
-        ]),
-        el('div', { class: 'setting-ctl' }, [compactInput]),
-      ]),
-      viewState.limitsError ? el('div', { class: 'hint-error', text: viewState.limitsError }) : null,
-      el('div', { class: 'toolbar', style: { 'margin-top': '12px' } }, [
-        el('button', {
-          class: 'btn btn-sm btn-primary' + (viewState.limitsBusy ? ' is-busy' : ''),
-          type: 'button',
-          disabled: viewState.limitsBusy ? true : null,
-          on: { click: () => void saveModelLimits(ctx) },
-        }, [icon('check', 13), el('span', { text: viewState.limitsBusy ? '保存中…' : '保存上下文设置' })]),
-        el('span', {
-          class: 'hint' + (needsRelaunch ? ' hint-relaunch' : ''),
-          text: needsRelaunch
-            ? '配置已修改，请点击左侧红色“重启 ChatGPT”使其生效。'
-            : inject && inject.enabled
-              ? '保存后会立即重写模型目录；重启 ChatGPT 客户端后生效。'
-              : '保存后写入配置；开启注入并重启 ChatGPT 客户端后生效。',
-        }),
-      ]),
-    ]),
-  ]);
-}
-
-// ============ 本地网关 ============
 function gatewayCard(ctx, { gateway, codex }) {
   const { el, icon, fmt, maskKey } = ctx;
   const portValue = viewState.portDraft !== null ? viewState.portDraft : String(gateway.port || '');
@@ -595,8 +513,8 @@ function gatewayCard(ctx, { gateway, codex }) {
         el('div', {
           class: 'setting-desc',
           text: running
-            ? `ChatGPT 通过 ${gateway.url || `127.0.0.1:${gateway.port}`} 访问你的模型${gateway.startedAt ? ` · 已运行 ${fmt.rel(gateway.startedAt)}启动` : ''}`
-            : '停用后 ChatGPT 无法访问自定义模型（已注入的模型会请求失败）',
+            ? `${gateway.url || `127.0.0.1:${gateway.port}`} · 三路客户端共享${gateway.startedAt ? ` · ${fmt.rel(gateway.startedAt)}启动` : ''}`
+            : '停用后所有客户端都无法通过本机网关访问模型',
         }),
       ]),
       el('div', { class: 'setting-ctl' }, [
@@ -718,113 +636,6 @@ function gatewayCard(ctx, { gateway, codex }) {
   ]);
 }
 
-// ============ ChatGPT 注入 ============
-function injectCard(ctx, { inject, codex }) {
-  const { el, icon } = ctx;
-  const needsRelaunch = !!ctx.state.relaunchNeeded;
-  const configPath = codex.configPath || '';
-  const catalogPath = codex.catalogPath || inject.catalogPath || '';
-  const on = !!inject.enabled;
-
-  const pathList = el('div', { class: 'path-list' }, [
-    pathRow(ctx, 'Codex 配置', configPath, '配置文件路径'),
-    pathRow(ctx, '模型目录', catalogPath, 'gpt++ 生成的模型清单'),
-  ]);
-
-  const foot = el('div', { class: 'toolbar', style: { 'margin-top': '12px' } }, [
-    el('button', {
-      class: 'btn btn-sm btn-accent',
-      type: 'button',
-      on: { click: () => void openCodex(ctx) },
-    }, [icon('folder', 13), el('span', { text: '打开 Codex 目录' })]),
-    el('span', { class: 'right' }),
-    viewState.pendingRestore
-      ? el('span', { class: 'toolbar' }, [
-          el('span', { class: 'hint', text: '会删除 Codex 配置里我们写入的模型清单，官方模型立刻恢复。' }),
-          el('button', {
-            class: 'btn btn-sm btn-ghost',
-            type: 'button',
-            on: {
-              click: () => {
-                viewState.pendingRestore = false;
-                ctx.renderCurrent(true);
-              },
-            },
-          }, [el('span', { text: '取消' })]),
-          el('button', {
-            class: 'btn btn-sm btn-danger',
-            type: 'button',
-            on: { click: () => void restoreInject(ctx) },
-          }, [icon('trash', 13), el('span', { text: '确认还原' })]),
-        ])
-      : el('button', {
-          class: 'btn btn-sm ' + (on ? 'btn-danger' : 'btn-ghost'),
-          type: 'button',
-          disabled: viewState.restoreBusy || !on ? true : null,
-          title: on ? '移除注入，让 ChatGPT 回到官方模型' : '当前没有注入',
-          on: {
-            click: () => {
-              viewState.pendingRestore = true;
-              ctx.renderCurrent(true);
-            },
-          },
-        }, [icon('trash', 13), el('span', { text: '还原注入' })]),
-  ]);
-
-  return el('section', { class: 'card' }, [
-    el('header', { class: 'card-head' }, [
-      icon('code', 14),
-      el('span', { class: 'card-title', text: 'ChatGPT 注入' }),
-      el('span', { class: 'chip ' + (on ? 'chip-codex' : ''), text: on ? '已开启' : '未开启' }),
-      el('span', { class: 'card-desc', text: on ? `客户端将看到 ${(ctx.state.models || []).filter((m) => m.enabled).length} 个自建模型` : '客户端仍使用内置官方模型' }),
-    ]),
-    el('div', { class: 'card-body' }, [
-      needsRelaunch
-        ? el('div', { class: 'note note-warn relaunch-note', attrs: { role: 'alert' } }, [
-            icon('alert', 15),
-            el('div', { class: 'grow' }, [
-              el('div', { text: '配置已修改，需要重启 ChatGPT 客户端后生效' }),
-              el('div', { class: 'faint', text: on ? '模型清单已经写入，当前 ChatGPT 仍在使用旧配置。' : '注入状态已经修改，当前 ChatGPT 仍在使用旧配置。' }),
-            ]),
-          ])
-        : on
-        ? el('div', { class: 'note note-ok' }, [
-            icon('check', 15),
-            el('div', { class: 'grow' }, [
-              el('div', { text: '模型清单已写入，重启 ChatGPT 客户端后生效' }),
-              el('div', {
-                class: 'faint',
-                text: `默认模型：${inject.defaultModel || '（未设置，取清单第一个）'} · 写入前会自动备份 ~/.codex/config.toml（保留最近 10 份）`,
-              }),
-            ]),
-          ])
-        : el('div', { class: 'note' }, [
-            icon('info', 15),
-            el('div', { class: 'grow' }, [
-              el('div', { text: '当前没有注入：Codex 配置里的自定义模型键已被清理，其它内容原样保留' }),
-              el('div', { class: 'faint', text: '到「模型」页打开注入开关即可写入' }),
-            ]),
-          ]),
-      pathList,
-      foot,
-    ]),
-  ]);
-}
-
-function pathRow(ctx, label, value, title) {
-  const { el, icon } = ctx;
-  return el('div', { class: 'path-row' }, [
-    el('span', { class: 'path-key', text: label }),
-    el('span', { class: 'path-val', title: title || value, text: value || '—' }),
-    el('button', {
-      class: 'btn btn-icon',
-      type: 'button',
-      title: `复制${label}`,
-      attrs: { 'aria-label': `复制${label}` },
-      on: { click: () => ctx.copyText(value, ` ${label}路径`) },
-    }, [icon('copy', 13)]),
-  ]);
-}
 
 // ============ 关于 ============
 function aboutCard(ctx, { gateway, codex, inject, paths }) {
@@ -897,50 +708,6 @@ async function toggleGateway(ctx, next) {
   }
 }
 
-async function saveModelLimits(ctx) {
-  if (viewState.limitsBusy) return;
-  const draft = viewState.limitsDraft || {};
-  const contextWindow = Number(String(draft.contextWindow ?? '').trim());
-  const compactText = String(draft.autoCompactTokenLimit ?? '').trim();
-  const compactLimit = compactText ? Number(compactText) : null;
-
-  if (!Number.isSafeInteger(contextWindow) || contextWindow < 1024 || contextWindow > 100_000_000) {
-    viewState.limitsError = '上下文窗口必须是 1024-100000000 之间的整数';
-    ctx.renderCurrent(true);
-    ctx.toast('上下文窗口不合法，未保存', 'warn');
-    return;
-  }
-  if (compactLimit !== null && (!Number.isSafeInteger(compactLimit) || compactLimit < 1024 || compactLimit > contextWindow)) {
-    viewState.limitsError = '自动压缩阈值必须是 1024 到上下文窗口（含）之间的整数，或留空使用客户端默认值';
-    ctx.renderCurrent(true);
-    ctx.toast('自动压缩阈值不合法，未保存', 'warn');
-    return;
-  }
-
-  viewState.limitsError = '';
-  viewState.limitsBusy = true;
-  try {
-    const status = await ctx.api.setModelLimits({
-      contextWindow,
-      autoCompactTokenLimit: compactLimit,
-    });
-    ctx.state.status = status;
-    ctx.state.modelLimits = status && status.modelLimits
-      ? status.modelLimits
-      : { contextWindow, autoCompactTokenLimit: compactLimit };
-    viewState.limitsDraft = null;
-    const msg = '模型上下文设置已保存；重启 ChatGPT 客户端后生效';
-    markRelaunchIfInjected(ctx);
-    ctx.toast(msg, 'ok');
-    ctx.logLocal('info', msg);
-  } catch (err) {
-    viewState.limitsError = ctx.describeError(err, '保存模型上下文设置失败');
-    ctx.toastError(err, '保存模型上下文设置失败');
-  } finally {
-    viewState.limitsBusy = false;
-    await ctx.reload('settings');
-  }
-}
 
 async function saveUpdateInterval(ctx) {
   if (viewState.updateIntervalBusy) return;
@@ -1026,36 +793,5 @@ async function probeGateway(ctx) {
   } finally {
     viewState.probing = false;
     ctx.renderCurrent(true);
-  }
-}
-
-async function openCodex(ctx) {
-  try {
-    const res = await ctx.api.openCodexFolder();
-    if (res && res.ok) {
-      ctx.toast('已在资源管理器中打开 Codex 配置目录', 'ok');
-    } else {
-      ctx.toast(`打开目录失败：${(res && res.error) || '未知错误'}`, 'error');
-    }
-  } catch (err) {
-    ctx.toastError(err, '打开 Codex 目录失败');
-  }
-}
-
-async function restoreInject(ctx) {
-  if (viewState.restoreBusy) return;
-  viewState.restoreBusy = true;
-  try {
-    const status = await ctx.api.setInject({ enabled: false });
-    ctx.state.status = status;
-    viewState.pendingRestore = false;
-    const msg = '已还原注入：Codex 配置里的自定义模型清单已移除，重启客户端后回到官方模型';
-    ctx.toast(msg, 'warn');
-    ctx.logLocal('warn', msg);
-  } catch (err) {
-    ctx.toastError(err, '还原注入失败');
-  } finally {
-    viewState.restoreBusy = false;
-    await ctx.reload('settings');
   }
 }

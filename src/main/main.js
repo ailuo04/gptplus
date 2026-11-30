@@ -86,6 +86,7 @@ if (isSmoke) {
   app.setPath('userData', sandbox);
   // core/paths.js 读这个变量决定数据目录（纯 Node 模块，不依赖 electron）
   process.env.GPTPLUS_HOME = path.join(sandbox, 'gptplus');
+  process.env.CODEX_HOME = path.join(sandbox, 'codex');
 }
 
 // 语音模块会在加载时读取 paths.js；必须先完成冒烟测试目录隔离。
@@ -443,7 +444,7 @@ function createWindow() {
       readyFallback = null;
     }
     win.setOpacity(1);
-    win.show();
+    if (!isSmoke || !process.argv.includes('--smoke-hidden')) win.show();
   };
 
   win = new BrowserWindow({
@@ -502,8 +503,17 @@ function createWindow() {
         const smokeView = argValue('--smoke-view');
         if (smokeView) {
           await win.webContents.executeJavaScript(`(() => {
-            const byData = document.querySelector('[data-view="${smokeView}"]');
+            const byData = Array.from(document.querySelectorAll('[data-view]')).find((item) => item.dataset.view === ${JSON.stringify(smokeView)});
             if (byData) { byData.click(); return 'data-view'; }
+            const client = ${JSON.stringify(smokeView)};
+            if (['codex', 'antigravity', 'orca'].includes(client)) {
+              document.querySelector('[data-view="clients"]')?.click();
+              const picker = document.querySelector('#client-picker select');
+              if (!picker) return 'not-found';
+              picker.value = client;
+              picker.dispatchEvent(new Event('change'));
+              return 'client-picker';
+            }
             const nav = Array.from(document.querySelectorAll('nav button, nav a, aside button'));
             const hit = nav.find((b) => (b.textContent || '').includes(${JSON.stringify(smokeView)}));
             if (hit) { hit.click(); return 'text'; }
@@ -528,6 +538,9 @@ function createWindow() {
           const app = document.querySelector('#app') || document.body;
           return {
             title: document.title,
+            theme: document.documentElement.dataset.theme,
+            view: document.getElementById('view-title')?.textContent,
+            switches: Array.from(document.querySelectorAll('#view [role="switch"]')).map((element) => element.getAttribute('aria-label')),
             navItems: Array.from(document.querySelectorAll('[data-nav], .nav-item, nav a, nav button')).map(e => (e.textContent||'').trim()).filter(Boolean),
             textLength: (app.innerText || '').length,
             text: (app.innerText || '').slice(0, 4000),
@@ -583,6 +596,7 @@ async function boot() {
     onWeixinStatus: (s) => broadcast('gptplus:weixin:status', s),
     appVersion: app.getVersion(),
     secretStorage,
+    ...(isSmoke ? { clientHome: app.getPath('userData') } : {}),
   });
 
   ctx.plugins?.onChange?.((event) => {

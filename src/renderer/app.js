@@ -12,6 +12,9 @@ import { openPeerSettings, renderSettings } from './views/settings.js';
 import { renderHome } from './views/home.js';
 import { renderWeixin } from './views/weixin.js';
 import { renderPlugins } from './views/plugins.js';
+import { renderCodex } from './views/codex.js';
+import { renderAntigravity } from './views/antigravity.js';
+import { renderOrca } from './views/orca.js';
 
 // ============ 静态图标（纯字面量，不含任何变量） ============
 const SVG_OPEN =
@@ -137,6 +140,7 @@ function createSelectPicker(ctx, config = {}) {
   const options = Array.isArray(config.options) ? config.options.map((option) => ({
     value: String(option?.value ?? ''),
     label: String(option?.label ?? option?.value ?? ''),
+    imageSrc: option?.imageSrc,
   })) : [];
   const pickerId = `select-picker-${++pickerSequence}`;
   const selectedValue = String(config.value ?? '');
@@ -173,10 +177,12 @@ function createSelectPicker(ctx, config = {}) {
       'aria-controls': pickerId,
     },
   });
+  const image = (option) => option?.imageSrc ? createElement('img', {
+    class: 'select-picker-image', attrs: { src: option.imageSrc, alt: '', width: 20, height: 20 },
+  }) : null;
   const valueNode = createElement('span', { class: 'select-picker-value' });
   const valueLabel = createElement('span', { class: 'select-picker-label' });
   const chevron = createElement('span', { class: 'select-picker-chevron' }, [createIcon('chevronDown', 14)]);
-  valueNode.append(valueLabel);
   button.append(valueNode, chevron);
 
   const menu = createElement('div', {
@@ -187,6 +193,9 @@ function createSelectPicker(ctx, config = {}) {
 
   function updateValue(index) {
     const option = options[index] || options[0];
+    const selectedImage = image(option);
+    valueNode.classList.toggle('has-image', Boolean(selectedImage));
+    valueNode.replaceChildren(...(selectedImage ? [selectedImage, valueLabel] : [valueLabel]));
     valueLabel.textContent = option ? option.label : '暂无可选项';
     if (option) nativeSelect.value = option.value;
     button.setAttribute('aria-activedescendant', option ? `${pickerId}-${index}` : '');
@@ -221,7 +230,7 @@ function createSelectPicker(ctx, config = {}) {
     for (const [optionIndex, optionNode] of Array.from(menu.children).entries()) {
       const selected = optionIndex === selectedIndex;
       optionNode.setAttribute('aria-selected', selected ? 'true' : 'false');
-      const check = optionNode.children[1];
+      const check = optionNode.lastElementChild;
       check?.classList.toggle('is-selected', selected);
     }
     button.focus();
@@ -247,12 +256,13 @@ function createSelectPicker(ctx, config = {}) {
       type: 'button',
       id: `${pickerId}-${index}`,
       data: { index },
-      attrs: { role: 'option', 'aria-selected': index === selectedIndex ? 'true' : 'false' },
+      attrs: { role: 'option', tabindex: '-1', 'aria-selected': index === selectedIndex ? 'true' : 'false' },
       on: {
         click: () => choose(index),
         pointerenter: () => updateActive(index),
       },
     }, [
+      image(option),
       createElement('span', { class: 'select-picker-option-label', text: option.label }),
       createElement('span', { class: `select-picker-option-check${index === selectedIndex ? ' is-selected' : ''}` }, [createIcon('check', 14)]),
     ]));
@@ -799,6 +809,31 @@ async function tryLoad(loader, label) {
   }
 }
 
+async function loadCodexPreview() {
+  state.codexPreview = await api.getCodexPreview?.();
+  state.loaded.codexPreview = true;
+}
+
+async function loadAgy() {
+  const [runtime, settings] = await Promise.allSettled([api.getAgyStatus?.(), api.getAgyDocument?.({ name: 'settings.json', scope: 'global' })]);
+  state.agyRuntime = runtime.status === 'fulfilled' ? runtime.value : { error: describeError(runtime.reason) };
+  state.agySettings = settings.status === 'fulfilled' ? settings.value : null;
+  if (settings.status === 'rejected') toastError(settings.reason, 'Antigravity 设置读取失败');
+  state.loaded.agy = true;
+}
+
+async function loadOrca() {
+  state.orcaData = await api.inspectOrca?.();
+  state.orcaRuntime = state.orcaData?.runtime;
+  state.loaded.orca = true;
+}
+
+async function loadClientLights() {
+  const [agy, orca] = await Promise.allSettled([api.getAgyStatus?.(), api.getOrcaStatus?.()]);
+  if (agy.status === 'fulfilled' && agy.value) state.agyRuntime = agy.value;
+  if (orca.status === 'fulfilled' && orca.value) state.orcaRuntime = orca.value;
+}
+
 const RELOAD_PLAN = {
   home: [
     [loadPlugins, '插件列表'],
@@ -808,6 +843,7 @@ const RELOAD_PLAN = {
     [loadInject, '注入状态'],
     [loadUsage, '使用量统计'],
     [loadStatus, '全局状态'],
+    [loadClientLights, '客户端状态'],
   ],
   providers: [
     [loadProviders, '提供商列表'],
@@ -824,13 +860,15 @@ const RELOAD_PLAN = {
     [loadStatus, '全局状态'],
   ],
   settings: [
-    [loadModelLimits, '模型上下文设置'],
     [loadGateway, '网关状态'],
     [loadInject, '注入状态'],
     [loadUpdate, '更新状态'],
     [loadStatus, '全局状态'],
     [loadPeer, '对等共享状态'],
   ],
+  codex: [[loadStatus, '全局状态'], [loadModels, '模型列表'], [loadGateway, '网关状态'], [loadInject, '注入状态'], [loadModelLimits, '模型上下文设置'], [loadCodexPreview, 'Codex 配置']],
+  antigravity: [[loadStatus, '全局状态'], [loadModels, '分发模型'], [loadAgy, 'Antigravity 状态']],
+  orca: [[loadStatus, '全局状态'], [loadModels, '分发模型'], [loadGateway, '网关状态'], [loadOrca, 'Orca 状态']],
   usage: [[loadUsage, '使用量统计'], [loadLogs, '使用量日志']],
   weixin: [
     [loadPlugins, '插件列表'],
@@ -911,20 +949,20 @@ function syncUsageAutoRefresh() {
 const VIEW_META = {
   home: {
     title: '主页',
-    sub: '提供商、本地网关与 ChatGPT 客户端连成一条线路',
+    sub: '统一提供商与本地网关，三路客户端独立接入',
     render: renderHome,
     // 使用量由后台加载：历史记录可能有上万条，不能挡住首屏。
     needs: ['providers', 'status', 'gateway', 'inject', 'models', 'peer'],
   },
   providers: {
     title: '提供商',
-    sub: '添加你自己的模型接口；保存后模型会进入 ChatGPT 的模型清单',
+    sub: '统一管理供各客户端使用的模型接口与凭据',
     render: renderProviders,
     needs: ['providers', 'status'],
   },
   models: {
     title: '模型',
-    sub: '注入后 ChatGPT 客户端的模型选择器里会出现这些模型',
+    sub: '管理共享模型清单与目标客户端',
     render: renderModels,
     needs: ['models', 'inject', 'gateway'],
   },
@@ -934,6 +972,12 @@ const VIEW_META = {
     render: renderUsage,
     needs: ['usage'],
   },
+  codex: { title: 'Codex / ChatGPT', clientIcon: 'codex', sub: '模型注入、上下文与本机配置', render: renderCodex,
+    needs: ['status', 'models', 'gateway', 'inject', 'modelLimits', 'codexPreview'] },
+  antigravity: { title: 'Antigravity CLI', clientIcon: 'antigravity', sub: '网关会话与全局、工作区配置', render: renderAntigravity,
+    needs: ['status', 'agy'] },
+  orca: { title: 'Orca 控制与配置', clientIcon: 'orca', clientLabel: 'Orca', sub: '运行时、工作树与定时任务', render: renderOrca,
+    needs: ['status', 'gateway', 'orca'] },
   plugins: {
     title: '插件市场',
     sub: '按需安装、配置和管理可选功能',
@@ -948,11 +992,16 @@ const VIEW_META = {
   },
   settings: {
     title: '设置',
-    sub: '本地网关、Codex 配置写入与客户端重启',
+    sub: '本地网关、对等共享与软件更新',
     render: renderSettings,
-    needs: ['modelLimits', 'gateway', 'inject', 'update', 'status', 'peer'],
+    needs: ['gateway', 'inject', 'update', 'status', 'peer'],
   },
 };
+
+const CLIENT_OPTIONS = Object.entries(VIEW_META).filter(([, meta]) => meta.clientIcon).map(([value, meta]) => ({
+  value, label: meta.clientLabel || meta.title, imageSrc: `./assets/clients/${meta.clientIcon}.png`,
+}));
+let lastClientView = CLIENT_OPTIONS[0].value;
 
 function renderChrome() {
   const s = state.status;
@@ -960,7 +1009,8 @@ function renderChrome() {
   if (state.view === 'weixin' && weixinPlugin && !weixinPlugin.installed) state.view = 'plugins';
 
   // 导航
-  const activeNavView = state.view === 'weixin' ? 'plugins' : state.view;
+  const meta = VIEW_META[state.view];
+  const activeNavView = meta.clientIcon ? 'clients' : state.view === 'weixin' ? 'plugins' : state.view;
   for (const btn of dom.nav.querySelectorAll('.nav-item')) {
     btn.classList.toggle('is-active', btn.dataset.view === activeNavView);
   }
@@ -979,7 +1029,7 @@ function renderChrome() {
   setAnimatedText(pluginsBadge, String(state.plugins.filter((plugin) => plugin.installed).length));
   const homeSignal = dom.nav.querySelector('[data-signal="home"]');
   if (homeSignal) {
-    const live = !!(s && s.providers > 0 && s.gateway && s.gateway.running && s.inject && s.inject.enabled);
+    const live = !!(s && s.providers > 0 && s.gateway?.running && (s.inject?.enabled || s.antigravity?.enabled || s.orca?.enabled));
     homeSignal.classList.toggle('is-live', live);
     homeSignal.classList.toggle('is-pending', !!s && !live && (s.providers > 0 || (s.gateway && s.gateway.enabled)));
   }
@@ -998,9 +1048,22 @@ function renderChrome() {
   }
 
   // 标题
-  const meta = VIEW_META[state.view];
   dom.viewTitle.textContent = meta.title;
   dom.viewSub.textContent = meta.sub;
+  const clientPicker = dom.clientPicker;
+  clientPicker.hidden = !meta.clientIcon;
+  if (meta.clientIcon && clientPicker.dataset.client !== state.view) {
+    clientPicker.dataset.client = state.view;
+    clientPicker.replaceChildren(createSelectPicker(ctx, {
+      options: CLIENT_OPTIONS,
+      value: state.view,
+      ariaLabel: '选择客户端',
+      onChange: (view) => {
+        navigate(view);
+        clientPicker.querySelector('.select-picker-trigger')?.focus();
+      },
+    }));
+  }
 
   // 侧栏底部
   renderSidebarUpdateQuick();
@@ -1627,7 +1690,7 @@ function renderRelaunchState() {
   renderChrome();
   // 主页黄条也由 relaunchNeeded 决定：从侧栏重启成功后必须让它消失，
   // 否则用户会以为配置仍然没生效（设置页同理）。
-  if (state.view === 'settings' || state.view === 'home') {
+  if (state.view === 'settings' || state.view === 'home' || state.view === 'codex') {
     renderCurrent(false, { preserveScrollTop: true });
   }
 }
@@ -1726,7 +1789,11 @@ function renderFlow(s) {
     }),
   ]);
 
-  nodes.push(providersNode, sep(gatewayRunning && !!inject?.enabled), gatewayNode, sep(!!inject?.enabled), codexNode);
+  const additions = [['antigravity', 'AGY'], ['orca', 'Orca']].map(([key, label]) => el('span', {
+    class: `flow-node client-${key}`, title: s?.[key]?.enabled ? '通道已开启' : '通道已关闭',
+  }, [el('span', { class: s?.[key]?.enabled ? 'client-lamp' : 'dot dot-off' }), el('span', { class: 'flow-key', text: label })]));
+  const anyChannel = inject?.enabled || s?.antigravity?.enabled || s?.orca?.enabled;
+  nodes.push(providersNode, sep(gatewayRunning && !!anyChannel), gatewayNode, sep(!!anyChannel), codexNode, ...additions);
   dom.flow.replaceChildren(...nodes);
 }
 
@@ -1899,11 +1966,16 @@ function renderCurrent(force = false, options = {}) {
 }
 
 function navigate(view) {
+  if (view === 'clients') view = lastClientView;
   if (!VIEW_META[view]) return;
   if (view === 'weixin' && state.plugins.length && !state.plugins.some((plugin) => plugin.id === 'weixin' && plugin.installed)) return;
   if (view === state.view) return;
   const token = ++viewTransitionToken;
   state.view = view;
+  if (VIEW_META[view].clientIcon) lastClientView = view;
+  if (view === 'codex') state.loaded.codexPreview = false;
+  if (view === 'antigravity') state.loaded.agy = false;
+  if (view === 'orca') state.loaded.orca = false;
   syncUsageAutoRefresh();
   renderChrome();
   // 先用当前缓存状态画出页面，数据加载放到后台，避免点击后进入空白或骨架等待。
@@ -1914,11 +1986,14 @@ function navigate(view) {
   ensureLoaded(view).then(() => {
     if (state.view !== view || token !== viewTransitionToken) return;
     renderChrome();
-    renderCurrent(true, { preserveScrollTop: true });
+    renderCurrent(false, { preserveScrollTop: true });
   });
 }
 
 const LOADER_BY_KEY = {
+  codexPreview: [loadCodexPreview, 'Codex 配置'],
+  agy: [loadAgy, 'Antigravity 状态'],
+  orca: [loadOrca, 'Orca 状态'],
   status: [loadStatus, '全局状态'],
   providers: [loadProviders, '提供商列表'],
   models: [loadModels, '模型列表'],
@@ -2135,6 +2210,7 @@ function cacheDom() {
   dom.sidebarFoot = document.getElementById('sidebar-foot');
   dom.viewTitle = document.getElementById('view-title');
   dom.viewSub = document.getElementById('view-sub');
+  dom.clientPicker = document.getElementById('client-picker');
   dom.viewActions = document.getElementById('view-actions');
   dom.view = document.getElementById('view');
   dom.logDrawer = document.getElementById('log-drawer');
@@ -2202,6 +2278,7 @@ async function boot() {
   // 已有的冲突配置也要提示一次；更新弹窗占用时稍后再试。
   void checkStartupConflict({ retries: 30 });
   api.notifyReady?.(document.documentElement.dataset.theme);
+  void loadClientLights().then(() => { if (state.view === 'home') renderCurrent(false, { preserveScrollTop: true }); });
 
   // 模型、设置和历史日志不再挡住首屏；加载完成后只刷新真正受影响的区域。
   void Promise.all([

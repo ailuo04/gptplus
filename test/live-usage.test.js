@@ -9,8 +9,9 @@ function copyRendererToTemp() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-live-usage-'));
   fs.mkdirSync(path.join(tmp, 'views'), { recursive: true });
   fs.writeFileSync(path.join(tmp, 'package.json'), '{"type":"module"}', 'utf8');
-  for (const rel of ['app.js', 'request-status.js', 'views/home.js', 'views/providers.js', 'views/models.js', 'views/usage.js', 'views/plugins.js', 'views/settings.js', 'views/weixin.js']) {
-    fs.copyFileSync(path.join(__dirname, '..', 'src', 'renderer', rel), path.join(tmp, rel));
+  const renderer = path.join(__dirname, '..', 'src', 'renderer');
+  for (const rel of ['app.js', 'request-status.js', ...fs.readdirSync(path.join(renderer, 'views')).filter((f) => f.endsWith('.js')).map((f) => `views/${f}`)]) {
+    fs.copyFileSync(path.join(renderer, rel), path.join(tmp, rel));
   }
   return tmp;
 }

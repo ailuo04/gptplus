@@ -40,6 +40,10 @@
         <span class="nav-label">模型</span>
         <span class="nav-badge" data-badge="models">0</span>
       </button>
+      <button type="button" class="nav-item" data-view="clients">
+        <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/><path d="M8 11v2.5m-3 0h6"/></svg></span>
+        <span class="nav-label">客户端</span>
+      </button>
       <button type="button" class="nav-item" data-view="usage">
         <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 12.8V8.6M5.1 12.8V5.7M8 12.8V7M10.9 12.8V3.5M13.8 12.8V2.3"/></svg></span>
         <span class="nav-label">使用量</span>
@@ -74,7 +78,8 @@
     <header class="topbar">
       <div class="topbar-text">
         <h1 id="view-title">主页</h1>
-        <p id="view-sub">提供商、本地网关与 ChatGPT 客户端的连接总览</p>
+        <p id="view-sub">提供商、本地网关与三路客户端的连接总览</p>
+        <div id="client-picker" class="topbar-client-picker" hidden></div>
       </div>
       <div class="topbar-actions" id="view-actions"></div>
     </header>

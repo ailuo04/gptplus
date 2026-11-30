@@ -2,8 +2,16 @@
 
 import { createSelectPicker } from '../app.js';
 import { requestStatusDetails } from '../request-status.js';
+import { CLIENT_NAMES } from './client-ui.js';
 
-const viewState = { range: 'all', display: '20' };
+const viewState = { range: 'all', display: '20', client: 'all' };
+const SOURCES = { ...CLIENT_NAMES, peer: '对等共享', weixin: '微信', diagnostic: '诊断', unknown: '未识别 / 旧记录' };
+
+function sourceKey(row) { return Object.hasOwn(SOURCES, row.client) ? row.client : 'unknown'; }
+
+function filterClientRows(rows, client) {
+  return client === 'all' ? rows : rows.filter((row) => sourceKey(row) === client);
+}
 
 function tokenValue(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -124,18 +132,9 @@ function completedRows(state) {
     .sort((a, b) => Number(b.at || 0) - Number(a.at || 0));
 }
 
-export function usageRows(state, now = Date.now()) {
+export function usageRows(state, now = Date.now(), client = 'all') {
   const start = rangeStart(viewState.range, now);
-  return completedRows(state).filter((entry) => Number(entry.at) >= start);
-}
-
-/**
- * 所有「已经出结果」的网关请求日志：开始请求那条 status 是 0（还在飞），
- * 失败/客户端中断的是 4xx/5xx，成功是 200。成功率的分母必须是这些，
- * 只在 completedRows() 上算比例会永远是 100%。
- */
-function settledRows(state) {
-  return completedRows(state);
+  return filterClientRows(completedRows(state), client).filter((entry) => Number(entry.at) >= start);
 }
 
 /** 网关一条请求会记录开始、上游响应和最终结果多条日志。只有最终日志才参与成功率。 */
@@ -450,12 +449,12 @@ function clearUsageData(ctx, mode) {
 /** 渲染使用量页。统计范围受主进程日志环大小限制，页面明确展示该边界。 */
 export function renderUsage(root, ctx, actions) {
   const { el, icon, state, fmt } = ctx;
-  const allRows = completedRows(state);
+  const allRows = filterClientRows(completedRows(state), viewState.client);
   const now = Date.now();
   // allRows 按时间倒序，最后一条就是已持久化历史里最早的那次请求
   const oldestDay = allRows.length ? localDayKey(Number(allRows[allRows.length - 1].at || 0)) : null;
   const start = rangeStart(viewState.range, now);
-  const rows = usageRows(state, now);
+  const rows = usageRows(state, now, viewState.client);
   const totalTokens = rows.reduce((sum, row) => sum + tokenCount(row), 0);
   const inputTokens = rows.reduce((sum, row) => sum + inputTokenCount(row), 0);
   const outputTokens = rows.reduce((sum, row) => sum + tokenMetrics(row).output, 0);
@@ -465,7 +464,7 @@ export function renderUsage(root, ctx, actions) {
   const cacheInputTokens = cacheRows.reduce((sum, row) => sum + inputTokenCount(row), 0);
   const cacheRate = cacheInputTokens > 0 ? cachedTokens / cacheInputTokens * 100 : null;
   const averageMs = rows.length ? rows.reduce((sum, row) => sum + (Number(row.ms) || 0), 0) / rows.length : 0;
-  const settled = settledRows(state).filter((entry) => Number(entry.at) >= start);
+  const settled = rows;
   const successCount = settled.filter((entry) => isSuccessStatus(entry.status)).length;
   const failedCount = settled.length - successCount;
   const successRate = settled.length ? Math.round((successCount / settled.length) * 100) : 0;
@@ -475,6 +474,14 @@ export function renderUsage(root, ctx, actions) {
       if (viewState.range === 'all') return true;
       const dayAt = new Date(`${String(row.day || '')}T00:00:00`).getTime();
       return Number.isFinite(dayAt) && dayAt >= start - 24 * 60 * 60 * 1000;
+    }).map((row) => {
+      if (viewState.client === 'all') return row;
+      if (viewState.client === 'unknown') {
+        const known = Object.values(row.clients || {});
+        return { day: row.day, tokens: Math.max(0, row.tokens - known.reduce((sum, item) => sum + item.tokens, 0)),
+          requests: Math.max(0, row.requests - known.reduce((sum, item) => sum + item.requests, 0)) };
+      }
+      return { day: row.day, tokens: 0, requests: 0, ...row.clients?.[viewState.client] };
     })
     : null;
 
@@ -508,11 +515,16 @@ export function renderUsage(root, ctx, actions) {
     ],
     onChange: (value) => { viewState.display = value; ctx.renderCurrent(true); },
   });
+  const source = createSelectPicker(ctx, {
+    className: 'usage-range', value: viewState.client, ariaLabel: '客户端来源',
+    options: [{ value: 'all', label: '全部来源' }, ...Object.entries(SOURCES).map(([value, label]) => ({ value, label }))],
+    onChange: (value) => { viewState.client = value; ctx.renderCurrent(true); },
+  });
   const rangeLabel = viewState.range === 'all' ? '全部历史' : viewState.range === '24h' ? '最近 24 小时' : '最近 7 天';
   const tableRows = rows.slice(0, displayLimit(viewState.display, rows.length));
   const header = el('div', { class: 'usage-toolbar' }, [
     el('div', { class: 'usage-toolbar-copy' }, [el('strong', { text: '网关使用概览' }), el('span', { text: `共 ${rows.length} 次请求 · ${rangeLabel}${viewState.range === 'all' && oldestDay ? `，自 ${oldestDay} 起` : ''}` })]),
-    el('div', { class: 'usage-toolbar-controls' }, [range]),
+    el('div', { class: 'usage-toolbar-controls' }, [range, source]),
   ]);
   const stats = el('div', { class: 'usage-stats' }, [
     statCard(el, icon('activity', 16), '请求数', String(rows.length), settled.length ? `成功率 ${successRate}% · 失败 ${failedCount} 次` : '暂无已出结果的请求', 'accent'),
@@ -555,7 +567,9 @@ export function renderUsage(root, ctx, actions) {
         el('span', { class: 'nums', text: compactNumber(cacheWriteTokenCount(row)) }),
         el('span', { class: 'nums', text: compactNumber(reasoningTokenCount(row)) }),
         el('span', { class: 'nums', text: compactNumber(tokenCount(row)) }),
-        el('span', { class: usageSourceClass(row), text: usageSource(row) }),
+        sourceKey(row) === 'unknown' ? el('span', { class: usageSourceClass(row), text: usageSource(row) })
+          : el('span', { class: 'usage-source-cell' }, [el('span', { class: usageSourceClass(row), text: usageSource(row) }),
+            el('span', { class: `client-model-tag client-${sourceKey(row)}`, text: SOURCES[sourceKey(row)] })]),
       ])),
     ]) : el('div', { class: 'usage-empty', text: '暂无可统计的请求。网关收到请求终结结果后，这里会自动出现数据。' }),
   ]);

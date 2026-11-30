@@ -1,7 +1,10 @@
 import { requestStatusDetails, requestStatusHint } from '../request-status.js';
 import { createSelectPicker } from '../app.js';
+import { clientButton, clientSwitch } from './client-ui.js';
+import { launchAgy } from './antigravity.js';
+import { openOrca } from './orca.js';
 
-// 主页：把「提供商 → 本地网关 → ChatGPT 客户端」这条接线放在首屏，
+// 主页：把「提供商 → 本地网关 → 三路客户端」的接线放在首屏，
 // 下面接着是最近请求、今日流量、提供商清单和常用入口。所有数据都来自已有状态快照。
 
 const viewState = {
@@ -168,9 +171,13 @@ function hero(ctx) {
   const { gateway, inject, providerCount, modelTotal, enabledModels, models } = s;
   const injectOn = !!inject.enabled;
   const gatewayRunning = !!gateway.running;
+  const agyOn = state.status?.antigravity?.enabled === true;
+  const orcaOn = state.status?.orca?.enabled === true;
+  const agy = state.agyRuntime;
+  const orca = state.orcaRuntime;
 
-  const healthy = providerCount > 0 && gatewayRunning && injectOn;
-  const started = providerCount > 0 || gateway.enabled || injectOn;
+  const healthy = providerCount > 0 && gatewayRunning && (injectOn || agyOn || orcaOn);
+  const started = providerCount > 0 || gateway.enabled || injectOn || agyOn || orcaOn;
   const statusText = healthy ? '链路畅通' : started ? '等待接通' : '尚未配置';
   const statusTone = healthy ? 'chip-ok' : started ? 'chip-warn' : '';
 
@@ -180,7 +187,7 @@ function hero(ctx) {
   const head = el('div', { class: 'home-hero-head' }, [
     el('div', { class: 'home-hero-title' }, [
       el('span', { class: 'wire-eyebrow', text: 'SIGNAL PATH' }),
-      el('strong', { text: '三段线路，接在一起才算接通' }),
+      el('strong', { text: '三路并联接线台' }),
     ]),
     el('div', { class: 'home-hero-status' }, [
       el('button', { class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => openHomeDiagnosis(ctx) } }, ['一键诊断']),
@@ -203,22 +210,31 @@ function hero(ctx) {
     detail: providerCount
       ? `提供 ${modelTotal} 个模型${models.some((m) => !m.enabled) ? ` · ${models.filter((m) => !m.enabled).length} 个已停用` : ''}`
       : '添加一个 Base URL 和 API Key 就能开始',
+    jumpLabel: '管理',
+    onJump: () => ctx.navigate('providers'),
+    plateKey: 'POOL',
+    plateVal: providerCount ? `${enabledModels}/${modelTotal} 已启用` : '待接入上游',
   });
 
   const gatewayNode = chainNode(ctx, {
     step: '2 · 本地网关',
     tone: 'gateway',
     live: gatewayRunning,
+    pending: !gatewayRunning && !!gateway.enabled,
     dot: gatewayRunning ? 'dot-ok' : gateway.enabled ? 'dot-warn' : 'dot-off',
     value: gatewayRunning ? `运行中 :${gateway.port}` : gateway.enabled ? '已启用 · 未运行' : '未启用',
     detail: gatewayRunning
       ? gatewayAddress(gateway)
-      : gateway.enabled ? '已启用，但没有监听端口；到设置页启动它' : 'ChatGPT 通过它访问你的模型',
+      : gateway.enabled ? '已启用，但没有监听端口；到设置页启动它' : '三路客户端共用的本地转发入口',
     monoDetail: true,
+    jumpLabel: '设置',
+    onJump: () => ctx.navigate('settings'),
+    plateKey: 'PROTO',
+    plateVal: 'OpenAI / Anthropic',
   });
 
   const injectSwitch = el('button', {
-    class: 'switch home-chain-switch',
+    class: 'switch client-switch client-codex home-chain-switch',
     type: 'button',
     role: 'switch',
     disabled: viewState.injectBusy ? true : null,
@@ -231,27 +247,81 @@ function hero(ctx) {
     on: { click: () => void toggleInject(ctx, !injectOn) },
   });
 
-  const clientNode = el('div', { class: 'home-chain-node is-client' + (injectOn ? ' is-on' : '') }, [
-    el('div', { class: 'home-chain-eyebrow', text: '3 · ChatGPT 客户端' }),
-    el('div', { class: 'home-chain-value' }, [
-      el('span', { class: 'dot ' + (injectOn ? 'dot-warn' : 'dot-off') }),
-      el('span', { class: 'home-chain-main ellipsis', text: injectOn ? `已注入 ${enabledModels} 个模型` : '未注入' }),
-      el('span', { class: 'right' }),
-      injectSwitch,
-    ]),
-    el('div', {
-      class: 'home-chain-detail ellipsis',
-      title: injectOn
-        ? (state.relaunchNeeded ? '模型清单已写入；重启 ChatGPT 后生效' : '模型清单已写入 Codex 配置')
-        : '打开开关即可写入模型清单',
-      text: injectOn
-        ? (state.relaunchNeeded ? '已写入 · 等待重启客户端' : '模型清单已写入 Codex 配置')
-        : '打开开关即可写入模型清单',
-    }),
-  ]);
+  const codexLive = gatewayRunning && injectOn;
+  const agyLive = gatewayRunning && agyOn;
+  const orcaLive = gatewayRunning && orcaOn;
+
+  const codexBlade = channelBlade(ctx, {
+    target: 'codex',
+    step: '3A · Codex / ChatGPT',
+    enabled: injectOn,
+    live: codexLive,
+    badge: injectOn && state.relaunchNeeded ? { text: '待重启', warn: true } : null,
+    dot: codexLive ? 'dot-ok' : injectOn ? 'dot-warn' : 'dot-off',
+    stateText: injectOn ? `已注入 ${enabledModels} 个模型` : '未注入',
+    detail: injectOn
+      ? (state.relaunchNeeded ? '已写入 · 重启客户端生效' : '模型清单已写入 Codex 配置')
+      : '打开开关即可写入模型清单',
+    buttons: [
+      clientButton(ctx, '配置', () => ctx.navigate('codex'), { size: 'btn-xs', className: 'home-blade-btn' }),
+    ],
+    switchNode: injectSwitch,
+  });
+
+  const agyBlade = channelBlade(ctx, {
+    target: 'antigravity',
+    step: '3B · Antigravity CLI',
+    enabled: agyOn,
+    live: agyLive,
+    badge: agy?.installed === false
+      ? { text: '未安装' }
+      : agy?.version ? { text: `v${agy.version}`, mono: true } : null,
+    dot: agyLive ? 'dot-ok' : agyOn ? 'dot-warn' : 'dot-off',
+    stateText: agy?.installed === false
+      ? '未安装 CLI'
+      : agyOn
+        ? (agy?.running && agy?.gatewayMode ? '网关会话运行中' : '网关接管已开启')
+        : '通道未开启',
+    detail: agy?.error || (agyOn ? '按需注入 /antigravity' : '保留官方登录态'),
+    buttons: [
+      clientButton(ctx, '启动 agy', () => launchAgy(ctx), {
+        icon: 'play', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
+        title: '选择目录并启动 agy.exe', disabled: agy?.installed === false,
+      }),
+      clientButton(ctx, '配置', () => ctx.navigate('antigravity'), { size: 'btn-xs', className: 'home-blade-btn' }),
+    ],
+    switchNode: clientSwitch(ctx, 'antigravity', agyOn),
+  });
+
+  const orcaBlade = channelBlade(ctx, {
+    target: 'orca',
+    step: '3C · Orca',
+    enabled: orcaOn,
+    live: orcaLive,
+    badge: orca?.installed === false
+      ? { text: '未安装' }
+      : orca?.installed
+        ? { text: `${orca.running ? '在线' : '离线'}${orca.version ? ` · v${orca.version}` : ''}`, mono: !!orca.version, ok: !!orca.running }
+        : null,
+    dot: orcaLive ? 'dot-ok' : orcaOn ? 'dot-warn' : 'dot-off',
+    stateText: orca?.installed === false
+      ? '未安装 Orca'
+      : orcaOn
+        ? (orca?.launchedWithGateway ? '网关环境已下发' : '网关通道已开启')
+        : '通道未开启',
+    detail: orca?.error || (orcaOn ? '支持网关重启与工作树' : '静默探测工作树与会话'),
+    buttons: [
+      clientButton(ctx, '唤起 Orca', () => openOrca(ctx), {
+        icon: 'external', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
+        title: '显式唤起 Orca 桌面窗口', disabled: orca?.installed === false,
+      }),
+      clientButton(ctx, '配置', () => ctx.navigate('orca'), { size: 'btn-xs', className: 'home-blade-btn' }),
+    ],
+    switchNode: clientSwitch(ctx, 'orca', orcaOn),
+  });
 
   const linkA = chainLink(ctx, providerCount > 0 && gatewayRunning);
-  const linkB = chainLink(ctx, gatewayRunning && injectOn);
+  const fork = forkManifold(ctx, { gatewayRunning, codexLive, agyLive, orcaLive });
   const next = nextStep(ctx);
 
   const foot = el('div', { class: 'home-hero-foot' }, [
@@ -294,7 +364,15 @@ function hero(ctx) {
 
   return el('section', { class: 'home-hero', attrs: { 'aria-label': '接线总览' } }, [
     head,
-    el('div', { class: 'home-chain' }, [providerNode, linkA, gatewayNode, linkB, clientNode]),
+    el('div', { class: 'home-patchbay' }, [
+      el('div', { class: 'home-trunk' }, [providerNode, linkA, gatewayNode]),
+      fork,
+      el('div', { class: 'home-blades', attrs: { 'aria-label': '并联客户端通道' } }, [
+        codexBlade,
+        agyBlade,
+        orcaBlade,
+      ]),
+    ]),
     nextBar,
     foot,
   ]);
@@ -308,14 +386,14 @@ function nextStep(ctx) {
     return { text: '还没有提供商：先接入一个 Base URL 与 API Key。', action: '添加提供商', run: () => ctx.openProviderForm(null) };
   }
   if (!gateway.enabled) {
-    return { text: '本地网关未启用：ChatGPT 需要通过它访问你的模型。', action: '去启用网关', run: () => ctx.navigate('settings') };
+    return { text: '本地网关未启用，三路客户端暂不能使用这里的模型。', action: '去启用网关', run: () => ctx.navigate('settings') };
   }
   if (!gateway.running) {
     return { text: `本地网关已启用但没有运行（端口 ${gateway.port || '未设置'}）。`, action: '去启动网关', run: () => ctx.navigate('settings') };
   }
-  if (!inject.enabled) {
+  if (!inject.enabled && !s.status.antigravity?.enabled && !s.status.orca?.enabled) {
     return enabledModels
-      ? { text: `${enabledModels} 个启用模型还没有写入 ChatGPT 的模型清单。`, action: '去注入模型', run: () => ctx.navigate('models') }
+      ? { text: `${enabledModels} 个启用模型可用；选择上方要接通的客户端。`, action: '查看模型', run: () => ctx.navigate('models') }
       : { text: '没有已启用的模型：先在模型页启用至少一个。', action: '去启用模型', run: () => ctx.navigate('models') };
   }
   if (ctx.state.relaunchNeeded) {
@@ -332,19 +410,85 @@ function nextStep(ctx) {
   return null;
 }
 
-function chainNode(ctx, { step, tone, live, dot, value, detail, monoDetail }) {
+function chainNode(ctx, { step, tone, live, pending, dot, value, detail, monoDetail, jumpLabel, onJump, plateKey, plateVal }) {
   const { el } = ctx;
-  return el('div', { class: `home-chain-node is-${tone}${live ? ' is-live' : ''}` }, [
-    el('div', { class: 'home-chain-eyebrow', text: step }),
+  return el('div', { class: `home-chain-node home-upstream-node is-${tone}${live ? ' is-live' : ''}${pending ? ' is-pending' : ''}` }, [
+    el('div', { class: 'home-node-head' }, [
+      el('span', { class: 'home-chain-eyebrow', text: step }),
+      jumpLabel && onJump ? el('button', {
+        class: 'home-node-jump',
+        type: 'button',
+        on: { click: onJump },
+      }, [el('span', { text: `${jumpLabel} ›` })]) : null,
+    ]),
     el('div', { class: 'home-chain-value' }, [
       el('span', { class: `dot ${dot}` }),
       el('span', { class: 'home-chain-main ellipsis', text: value }),
     ]),
     el('div', {
-      class: 'home-chain-detail ellipsis' + (monoDetail && live ? ' is-mono' : ''),
+      class: 'home-chain-detail' + (monoDetail && live ? ' is-mono ellipsis' : ''),
       title: detail,
       text: detail,
     }),
+    plateKey ? el('div', { class: 'home-node-plate' }, [
+      el('span', { class: 'home-plate-key', text: plateKey }),
+      el('span', { class: 'home-plate-val ellipsis', text: plateVal }),
+    ]) : null,
+  ]);
+}
+
+function channelBlade(ctx, { target, step, enabled, live, badge, dot, stateText, detail, buttons, switchNode }) {
+  const { el } = ctx;
+  return el('div', {
+    class: `home-blade client-${target}${enabled ? ' is-on' : ''}${live ? ' is-live' : ''}`,
+  }, [
+    el('div', { class: 'home-blade-main' }, [
+      el('div', { class: 'home-blade-head' }, [
+        el('span', { class: 'home-bay-lamp', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'home-chain-eyebrow', text: step }),
+        badge ? el('span', {
+          class: 'home-blade-tag'
+            + (badge.mono ? ' mono' : '')
+            + (badge.warn ? ' is-warn' : '')
+            + (badge.ok ? ' is-ok' : ''),
+          text: badge.text,
+        }) : null,
+      ]),
+      el('div', { class: 'home-blade-status' }, [
+        el('span', { class: `dot ${dot}` }),
+        el('span', { class: 'home-blade-state', text: stateText }),
+        el('span', { class: 'home-blade-sep', attrs: { 'aria-hidden': 'true' }, text: '·' }),
+        el('span', { class: 'home-blade-detail ellipsis', title: detail, text: detail }),
+      ]),
+    ]),
+    el('div', { class: 'home-blade-ctl' }, [
+      ...(buttons || []),
+      el('span', { class: 'home-blade-divider', attrs: { 'aria-hidden': 'true' } }),
+      switchNode,
+    ]),
+  ]);
+}
+
+function forkManifold(ctx, { gatewayRunning, codexLive, agyLive, orcaLive }) {
+  const { el, icon } = ctx;
+  const anyLive = codexLive || agyLive || orcaLive;
+  const cls = 'home-fork'
+    + (gatewayRunning ? ' is-gateway-ready' : '')
+    + (anyLive ? ' is-bus-live' : '')
+    + (codexLive ? ' is-top-live' : '')
+    + (orcaLive ? ' is-bot-live' : '');
+  const tap = (target, live) => el('div', { class: `home-fork-tap client-${target}${live ? ' is-live' : ''}` }, [
+    el('span', { class: 'home-fork-wire' }),
+    icon('chevronDown', 11),
+  ]);
+  return el('div', { class: cls, attrs: { 'aria-hidden': 'true' } }, [
+    el('span', { class: 'home-fork-in' }),
+    el('span', { class: 'home-fork-spine-up' }),
+    el('span', { class: 'home-fork-spine-down' }),
+    el('span', { class: 'home-fork-hub' }),
+    tap('codex', codexLive),
+    tap('antigravity', agyLive),
+    tap('orca', orcaLive),
   ]);
 }
 
