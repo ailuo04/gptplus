@@ -37,7 +37,8 @@ function gatewayEnvironment(gateway, env, client = 'antigravity') {
   const child = cleanEnvironment(env);
   for (const key of Object.keys(child)) if (key.toUpperCase() === 'NO_PROXY') delete child[key];
   return { ...child, AGY_LLM_GATEWAY_URL: url.href, AGY_LLM_GATEWAY_API_KEY: token,
-    AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai', NO_PROXY: [envValue(env, 'NO_PROXY'), url.hostname].filter(Boolean).join(',') };
+    AGY_LLM_GATEWAY_WIRE_PROTOCOL: 'openai', AGY_LLM_GATEWAY_HEADERS: `${AGY_CATALOG_HEADER}: 1`,
+    NO_PROXY: [envValue(env, 'NO_PROXY'), url.hostname].filter(Boolean).join(',') };
 }
 
 function powershell(env) {
@@ -67,7 +68,6 @@ function createAntigravityCli({ gateway, env = process.env, run = exec, resolve 
     if (!executable) throw new Error('未找到 agy.exe；请先安装 Antigravity CLI');
     const child = gatewayMode ? gatewayEnvironment(gateway, env) : cleanEnvironment(env);
     if (gatewayMode) {
-      child.AGY_LLM_GATEWAY_HEADERS = `${AGY_CATALOG_HEADER}: 1`;
       const name = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
       for (const key of Object.keys(child)) if (key.toUpperCase() === name) delete child[key];
       if (autoCompactThreshold) child[name] = autoCompactThreshold;

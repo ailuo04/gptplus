@@ -2220,7 +2220,8 @@ html.is-theme-switching .logs {
 .cell-provider { color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .model-order-actions { display: flex; align-items: center; gap: 2px; }
-.client-models-card.client-antigravity { --model-actions-width: 114px; }
+.client-models-card.client-antigravity,
+.client-models-card.client-orca { --model-actions-width: 114px; }
 .model-context { width: 24px; height: 24px; flex: 0 0 auto; }
 .btn-order { width: 24px; height: 24px; padding: 0; }
 /* 删除入口常驻可见（而不是只在悬停时露出），保证任意模型都能被直接删掉。 */

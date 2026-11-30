@@ -43,15 +43,17 @@ function registerClientIpc({ handle, ctx, dialog, publish }) {
     store.update((draft) => { draft.antigravity.autoCompactThreshold = threshold; });
     return publish();
   });
-  handle('gptplus:client:agy-context-window', ({ modelKey, windowTokens } = {}) => {
+  handle('gptplus:client:agy-context-window', ({ client = 'antigravity', modelKey, windowTokens } = {}) => {
+    if (client !== 'antigravity' && client !== 'orca') throw new Error('不支持设置上下文窗口的客户端');
     if (windowTokens !== null && !validAgyContextWindow(windowTokens)) {
       throw new Error('上下文窗口须为 100,000–10,000,000 Token 的整数；留空使用客户端默认值');
     }
     if (typeof modelKey !== 'string' || !ctx.models().some((model) =>
-      model.orderKey === modelKey && model.assignedClients.includes('antigravity'))) {
-      throw new Error('模型未分配给 Antigravity');
+      model.orderKey === modelKey && model.assignedClients.includes(client))) {
+      throw new Error(`模型未分配给 ${client === 'orca' ? 'Orca' : 'Antigravity'}`);
     }
     store.update((draft) => {
+      // Keep the existing per-model setting as the source for agy on both routes.
       if (windowTokens === null) delete draft.antigravity.modelContextWindows[modelKey];
       else draft.antigravity.modelContextWindows[modelKey] = windowTokens;
     });

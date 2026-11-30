@@ -4890,7 +4890,7 @@ test('Antigravity 本机设置可保存或清空自动压缩阈值', async () =>
   }
 });
 
-test('Antigravity 模型行可单独设置和清空上下文窗口，不出现在其他客户端', async () => {
+test('Antigravity 与 Orca 模型页共用每个模型的上下文窗口，不影响 Codex', async () => {
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
@@ -4910,24 +4910,26 @@ test('Antigravity 模型行可单独设置和清空上下文窗口，不出现�
     };
     const buttonFor = (client) => byAttr(modelView.renderModels(ctx, client), 'aria-label', `设置上下文窗口 ${model.label || model.modelId}`)[0];
     assert.equal(buttonFor('codex'), undefined);
-    assert.equal(buttonFor('orca'), undefined);
-    const open = () => {
-      const button = buttonFor('antigravity');
+    const open = (client) => {
+      const button = buttonFor(client);
       assert.ok(button);
       button.listeners.click[0]();
       return calls.filter(([name]) => name === 'openModal').at(-1)[1];
     };
-    let modal = open();
+    let modal = open('orca');
     let input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
     assert.equal(String(input.value), '400000');
     input.value = '512000';
     await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
-    modal = open();
+    modal = open('antigravity');
     input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
     assert.equal(String(input.value), '512000');
     input.value = '';
     await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
-    assert.deepEqual(saved, [{ modelKey: key, windowTokens: 512000 }, { modelKey: key, windowTokens: null }]);
+    assert.deepEqual(saved, [
+      { client: 'orca', modelKey: key, windowTokens: 512000 },
+      { client: 'antigravity', modelKey: key, windowTokens: null },
+    ]);
     assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
   } finally {
     delete globalThis.document;

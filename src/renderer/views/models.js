@@ -25,6 +25,7 @@ const dragState = {
 export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultModel) {
   if (dragState.row) cancelModelDrag();
   const { el, icon } = ctx;
+  const supportsAgyContext = clientId === 'antigravity' || clientId === 'orca';
   const models = (ctx.state.models || []).filter((model) => modelHasClient(model, clientId));
   const filter = filters.get(clientId) || { query: '', onlyEnabled: false };
   filters.set(clientId, filter);
@@ -102,7 +103,7 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
       ]);
       row.lastElementChild.append(
         ...[
-          clientId === 'antigravity' ? agyContextButton(ctx, m) : null,
+          supportsAgyContext ? agyContextButton(ctx, m, clientId) : null,
           remoteLabelButton(ctx, m),
           deleteModelButton(ctx, m),
           dragHandle(ctx, row, filter.query || filter.onlyEnabled, visible, index),
@@ -165,7 +166,7 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
       ...clientModelOptions(ctx, { target: clientId, defaultModelSlug: defaultModel, onSaveDefaultModel }),
       el('div', { class: 'toolbar model-filter-toolbar' }, [searchInput]),
       rowsBox,
-      clientId === 'antigravity' && models.length ? el('div', { class: 'hint', text: '点模型行的方框按钮设置上下文窗口，仅影响 Antigravity 网关模式。' }) : null,
+      supportsAgyContext && models.length ? el('div', { class: 'hint', text: '点模型行的方框按钮设置上下文窗口，Antigravity 和 Orca 中的 agy 网关会话共用该设置。' }) : null,
       el('div', {
         class: 'hint',
         text: '拖动右侧把手调整顺序。状态开关和删除会影响该模型关联的所有客户端；仅调整当前客户端的分配，请使用上方提供商卡片或远端模型分配。',
@@ -174,7 +175,7 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
   ]);
 }
 
-function agyContextButton(ctx, model) {
+function agyContextButton(ctx, model, client) {
   const { el, icon } = ctx;
   const modelKey = model.orderKey || `${model.providerId}::${model.modelId}`;
   const tokens = ctx.state.status?.antigravity?.modelContextWindows?.[modelKey];
@@ -196,7 +197,7 @@ function agyContextButton(ctx, model) {
         ])]),
         el('div', { class: 'modal-body' }, [
           el('label', { class: 'client-field' }, [el('span', { text: '上下文窗口 Token' }), input]),
-          el('p', { class: 'hint', text: '填入 100,000–10,000,000 的整数且不要超过上游支持的容量。留空用默认值，下次以网关模式启动 agy 后生效。' }),
+          el('p', { class: 'hint', text: '填入 100,000–10,000,000 的整数且不要超过上游支持的容量。留空用默认值；Antigravity 和 Orca 中新启动的 agy 网关会话共用此值。' }),
         ]),
         el('div', { class: 'modal-foot' }, [
           el('span', { class: 'right' }),
@@ -204,7 +205,7 @@ function agyContextButton(ctx, model) {
           clientButton(ctx, '保存窗口', async () => {
             if (input.validity?.badInput) throw new Error('请输入整数 Token');
             const value = input.value.trim();
-            const next = await ctx.api.setAgyContextWindow({ modelKey, windowTokens: value ? Number(value) : null });
+            const next = await ctx.api.setAgyContextWindow({ client, modelKey, windowTokens: value ? Number(value) : null });
             ctx.state.status = next;
             ctx.closeModal();
             ctx.renderCurrent?.(true, { preserveScrollTop: true });

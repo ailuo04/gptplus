@@ -8,7 +8,7 @@
 |---|---|
 | **Codex / ChatGPT** | 原有 `/v1` 模型注入、默认模型与上下文设置。可预览和校验 `config.toml`、查看 MCP 条目并恢复快照。修改后从本页或侧栏确认重启。 |
 | **Antigravity CLI** | 开启通道后，选目录启动 `agy.exe`，仅该次会话使用 `/antigravity`；关闭后从这里启动走原有 Google 登录配置。可按模型设置上下文窗口，并独立调整自动压缩阈值（如 `80%` 或 `120K`），仅对下次网关模式启动生效。窗口值不得超过上游实际支持的容量，可用 `/context` 核对。也可编辑 `settings.json` 和全局或工作区配置。 |
-| **Orca 控制与配置** | 静默查看运行时、工作树、终端、端口及定时任务。可指定 `resources/bin/orca.exe`，创建子工作树并启动 Codex 或 Antigravity。网关模式把 `/orca` 传给继承 `agy` 网关环境的 Orca 会话，**不会重配 Orca 内的 Codex 引擎**。 |
+| **Orca 控制与配置** | 静默查看运行时、工作树、终端、端口及定时任务。可指定 `resources/bin/orca.exe`，创建子工作树并启动 Codex 或 Antigravity。网关模式把 `/orca` 传给继承 `agy` 网关环境的 Orca 会话。模型管理可编辑与 Antigravity CLI 共用的上下文窗口；首次升级需以网关模式重启 Orca，再新开 `agy` 会话。**不会重配 Orca 内的 Codex 引擎**。 |
 
 外部配置写入前会校验 JSON/TOML，并把旧内容存到 `~/.gptplus/backups/<target>/`，每个文件保留最近 10 份；恢复前也会备份当前文件。快照可能含配置中的凭据，勿分享。Antigravity 的 MCP 同步从 Codex 添加兼容的 STDIO 条目，不覆盖同名条目，也不迁移认证配置。旧用量记录未标记的来源保留为「未识别」。
 
