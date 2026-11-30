@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { normalizeAgyAutoCompactThreshold } = require('./store.js');
+const { validAgyContextWindow } = require('./antigravity-models.js');
 
 function registerClientIpc({ handle, ctx, dialog, publish }) {
   const { store, clientConfig, antigravity, orca } = ctx;
@@ -40,6 +41,20 @@ function registerClientIpc({ handle, ctx, dialog, publish }) {
       throw new Error('自动压缩阈值请填写正整数 Token、K/M 简写或 1%–100% 的整数百分比，留空使用默认值');
     }
     store.update((draft) => { draft.antigravity.autoCompactThreshold = threshold; });
+    return publish();
+  });
+  handle('gptplus:client:agy-context-window', ({ modelKey, windowTokens } = {}) => {
+    if (windowTokens !== null && !validAgyContextWindow(windowTokens)) {
+      throw new Error('上下文窗口须为 100,000–10,000,000 Token 的整数；留空使用客户端默认值');
+    }
+    if (typeof modelKey !== 'string' || !ctx.models().some((model) =>
+      model.orderKey === modelKey && model.assignedClients.includes('antigravity'))) {
+      throw new Error('模型未分配给 Antigravity');
+    }
+    store.update((draft) => {
+      if (windowTokens === null) delete draft.antigravity.modelContextWindows[modelKey];
+      else draft.antigravity.modelContextWindows[modelKey] = windowTokens;
+    });
     return publish();
   });
   handle('gptplus:client:agy-launch', async () => {

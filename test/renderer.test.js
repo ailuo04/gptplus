@@ -4889,3 +4889,50 @@ test('Antigravity 本机设置可保存或清空自动压缩阈值', async () =>
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Antigravity 模型行可单独设置和清空上下文窗口，不出现在其他客户端', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, modelView] = await Promise.all([load('app.js'), load('views/models.js')]);
+    installFakeDom();
+    const calls = [];
+    const ctx = makeCtx(app, fixtureState({ view: 'antigravity' }), calls);
+    const model = ctx.state.models[0];
+    model.assignedClients = ['antigravity', 'codex', 'orca'];
+    const key = model.orderKey || `${model.providerId}::${model.modelId}`;
+    ctx.state.status.antigravity = { modelContextWindows: { [key]: 400000 }, autoCompactThreshold: '80%' };
+    const saved = [];
+    ctx.api.setAgyContextWindow = async (patch) => {
+      saved.push(patch);
+      return { ...ctx.state.status, antigravity: { ...ctx.state.status.antigravity,
+        modelContextWindows: patch.windowTokens == null ? {} : { [key]: patch.windowTokens } } };
+    };
+    const buttonFor = (client) => byAttr(modelView.renderModels(ctx, client), 'aria-label', `设置上下文窗口 ${model.label || model.modelId}`)[0];
+    assert.equal(buttonFor('codex'), undefined);
+    assert.equal(buttonFor('orca'), undefined);
+    const open = () => {
+      const button = buttonFor('antigravity');
+      assert.ok(button);
+      button.listeners.click[0]();
+      return calls.filter(([name]) => name === 'openModal').at(-1)[1];
+    };
+    let modal = open();
+    let input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
+    assert.equal(String(input.value), '400000');
+    input.value = '512000';
+    await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
+    modal = open();
+    input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
+    assert.equal(String(input.value), '512000');
+    input.value = '';
+    await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
+    assert.deepEqual(saved, [{ modelKey: key, windowTokens: 512000 }, { modelKey: key, windowTokens: null }]);
+    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

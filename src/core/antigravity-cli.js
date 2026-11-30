@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { AGY_CATALOG_HEADER } = require('./antigravity-models.js');
 const exec = promisify(execFile);
 
 function envValue(env, name) {
@@ -66,6 +67,7 @@ function createAntigravityCli({ gateway, env = process.env, run = exec, resolve 
     if (!executable) throw new Error('未找到 agy.exe；请先安装 Antigravity CLI');
     const child = gatewayMode ? gatewayEnvironment(gateway, env) : cleanEnvironment(env);
     if (gatewayMode) {
+      child.AGY_LLM_GATEWAY_HEADERS = `${AGY_CATALOG_HEADER}: 1`;
       const name = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
       for (const key of Object.keys(child)) if (key.toUpperCase() === name) delete child[key];
       if (autoCompactThreshold) child[name] = autoCompactThreshold;

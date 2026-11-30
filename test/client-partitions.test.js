@@ -450,3 +450,65 @@ test('Antigravity auto-compact setting persists and only changes the next direct
   await launch();
   assert.equal(Object.keys(launches[2]).some((key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'), false);
 });
+
+test('Antigravity persists per-model windows and negotiates them without changing ordinary catalogs', async (t) => {
+  const { createStore } = require('../src/core/store.js');
+  const { registerClientIpc } = require('../src/core/client-ipc.js');
+  const { createGateway } = require('../src/core/gateway/server.js');
+  const { createAntigravityCli } = require('../src/core/antigravity-cli.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-agy-context-'));
+  const configPath = path.join(root, 'config.json');
+  const store = createStore({ configPath });
+  store.update((cfg) => {
+    cfg.antigravity.enabled = true;
+    cfg.antigravity.defaultModel = 'Demo__vendor/wide';
+    cfg.antigravity.autoCompactThreshold = '80%';
+    cfg.orca.enabled = true;
+    cfg.providers = [{ id: 'p_demo', name: 'Demo', baseUrl: 'https://example.invalid', models: [
+      { id: 'standard' }, { id: 'vendor/wide' }, { id: 'off', enabled: false }, { id: 'orca-only', clients: ['orca'] },
+    ] }];
+  });
+  const gateway = createGateway({ store });
+  t.after(async () => { await gateway.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const { url } = await gateway.start({ port: 0 });
+  const auth = gateway.authHeaders();
+  const launches = [];
+  const antigravity = createAntigravityCli({ gateway, env: { AGY_LLM_GATEWAY_HEADERS: 'X-Old: 1' }, resolve: () => 'agy.exe',
+    run: async (_exe, _args, options) => { launches.push(options.env); return { stdout: '1234' }; } });
+  const handlers = new Map();
+  const models = [{ orderKey: 'p_demo::vendor/wide', assignedClients: ['antigravity', 'orca'] },
+    { orderKey: 'p_demo::orca-only', assignedClients: ['orca'] }];
+  registerClientIpc({ handle: (key, fn) => handlers.set(key, fn), ctx: { store, antigravity, models: () => models },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) }, publish: () => store.get().antigravity });
+  const key = 'p_demo::vendor/wide';
+  const save = (windowTokens, modelKey = key) => handlers.get('gptplus:client:agy-context-window')({ modelKey, windowTokens });
+  assert.deepEqual(save(400000).modelContextWindows, { [key]: 400000 });
+  assert.deepEqual(createStore({ configPath }).get().antigravity.modelContextWindows, { [key]: 400000 });
+  for (const bad of [NaN, 400000.5, '400000', 0, 99999, 10000001]) assert.throws(() => save(bad), /上下文窗口/);
+  assert.throws(() => save(300000, 'p_demo::orca-only'), /Antigravity/);
+
+  await handlers.get('gptplus:client:agy-launch')();
+  assert.equal(launches[0].AGY_LLM_GATEWAY_HEADERS, 'X-Gptplus-Agy-Catalog: 1');
+  assert.equal(launches[0].AGY_CLI_AUTO_COMPACT_OVERRIDE, '80%');
+  const marker = { 'X-Gptplus-Agy-Catalog': '1' };
+  const get = (route, headers) => fetch(new URL(route, url), { headers });
+  assert.equal((await get('/antigravity/v1/models', marker)).status, 401);
+  assert.equal((await get('/antigravity/v1/models', { ...auth, ...marker, Origin: 'https://example.invalid' })).status, 403);
+  const negotiated = await (await get('/antigravity/v1/models', { ...auth, ...marker })).json();
+  assert.deepEqual(negotiated.models, [
+    { name: 'models/Demo__vendor/wide', inputTokenLimit: 400000 },
+    { name: 'models/Demo__standard' },
+  ]);
+  for (const [route, headers] of [['/antigravity/v1/models', auth], ['/v1/models', { ...auth, ...marker }], ['/orca/v1/models', { ...auth, ...marker }]]) {
+    const ordinary = await (await get(route, headers)).json();
+    assert.equal(ordinary.object, 'list');
+    assert.equal(ordinary.models, undefined);
+    assert.equal(ordinary.data.some((entry) => entry.id === 'Demo__vendor/wide'), true);
+  }
+  assert.deepEqual(save(null).modelContextWindows, {});
+  assert.equal((await (await get('/antigravity/v1/models', { ...auth, ...marker })).json()).object, 'list');
+  assert.equal(store.get().antigravity.autoCompactThreshold, '80%');
+  store.update((cfg) => { cfg.antigravity.enabled = false; });
+  await handlers.get('gptplus:client:agy-launch')();
+  assert.equal(launches[1].AGY_LLM_GATEWAY_HEADERS, undefined);
+});

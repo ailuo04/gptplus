@@ -22,6 +22,7 @@ const MAX_SECURE_SECRET_BYTES = 1024 * 1024;
 const DEFAULT_PROXY_MODE = 'system';
 const { DEFAULT_SYNC_INTERVAL_MINUTES, MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES, randomPeerId } = require('./peer-sharing.js');
 const { normalizeClientIds } = require('./model-utils.js');
+const { normalizeAgyContextWindows } = require('./antigravity-models.js');
 
 function deepCopy(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -380,6 +381,7 @@ function normalizeConfig(raw) {
     antigravity: {
       enabled: src.antigravity?.enabled === true,
       autoCompactThreshold: normalizeAgyAutoCompactThreshold(src.antigravity?.autoCompactThreshold),
+      modelContextWindows: normalizeAgyContextWindows(src.antigravity?.modelContextWindows),
       defaultModel:
         typeof src.antigravity?.defaultModel === 'string' && src.antigravity.defaultModel.trim()
           ? src.antigravity.defaultModel.trim()

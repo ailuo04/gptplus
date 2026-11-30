@@ -33,6 +33,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 
 const { createRouter } = require('./router.js');
+const { AGY_CATALOG_HEADER, buildAgyCatalog } = require('../antigravity-models.js');
 const { createSystemProxyFetch } = require('../system-proxy.js');
 const { redactDiagnostic } = require('../redact.js');
 const { createPeerManifest, hashPeerToken, safeEqual: safePeerEqual, peerEndpoint } = require('../peer-sharing.js');
@@ -736,6 +737,15 @@ function createGateway(deps = {}) {
       const filtered = router.listModels({ client }).filter((model) => !client || model.enabled);
       if (defaultSlug) {
         filtered.sort((a, b) => (a.slug === defaultSlug ? -1 : b.slug === defaultSlug ? 1 : 0));
+      }
+      if (client === 'antigravity' && req.headers[AGY_CATALOG_HEADER.toLowerCase()] === '1') {
+        // agy accepts the Gemini catalog envelope on this route even in OpenAI chat mode.
+        // Leave unnegotiated clients and the /orca and /v1 catalogs unchanged.
+        const catalog = buildAgyCatalog(filtered, cfg.antigravity?.modelContextWindows);
+        if (catalog) {
+          sendJson(res, 200, catalog);
+          return;
+        }
       }
       const data = filtered.map((model) => ({
         id: model.slug,

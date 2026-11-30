@@ -1,5 +1,5 @@
 // 三个客户端共用的模型管理表和拖动排序交互。
-import { clientModelOptions, modelHasClient } from './client-ui.js';
+import { clientButton, clientModelOptions, modelHasClient } from './client-ui.js';
 
 const filters = new Map();
 const viewState = { busy: false };
@@ -102,6 +102,7 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
       ]);
       row.lastElementChild.append(
         ...[
+          clientId === 'antigravity' ? agyContextButton(ctx, m) : null,
           remoteLabelButton(ctx, m),
           deleteModelButton(ctx, m),
           dragHandle(ctx, row, filter.query || filter.onlyEnabled, visible, index),
@@ -164,12 +165,55 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
       ...clientModelOptions(ctx, { target: clientId, defaultModelSlug: defaultModel, onSaveDefaultModel }),
       el('div', { class: 'toolbar model-filter-toolbar' }, [searchInput]),
       rowsBox,
+      clientId === 'antigravity' && models.length ? el('div', { class: 'hint', text: '点模型行的方框按钮设置上下文窗口，仅影响 Antigravity 网关模式。' }) : null,
       el('div', {
         class: 'hint',
         text: '拖动右侧把手调整顺序。状态开关和删除会影响该模型关联的所有客户端；仅调整当前客户端的分配，请使用上方提供商卡片或远端模型分配。',
       }),
     ]),
   ]);
+}
+
+function agyContextButton(ctx, model) {
+  const { el, icon } = ctx;
+  const modelKey = model.orderKey || `${model.providerId}::${model.modelId}`;
+  const tokens = ctx.state.status?.antigravity?.modelContextWindows?.[modelKey];
+  const title = '上下文窗口：' + (tokens == null ? '默认' : `${tokens.toLocaleString()} Token`);
+  return el('button', {
+    class: `btn btn-icon model-context${tokens == null ? '' : ' btn-accent'}`,
+    type: 'button', title, attrs: { 'aria-label': `设置上下文窗口 ${model.label || model.modelId}` },
+    on: { click: () => {
+      const input = el('input', {
+        class: 'input mono', type: 'number', value: tokens == null ? '' : String(tokens),
+        attrs: { 'aria-label': '上下文窗口 Token', min: '100000', max: '10000000', step: '1', placeholder: '留空使用默认值' },
+      });
+      ctx.openModal(el('section', {
+        class: 'modal', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '设置上下文窗口' },
+      }, [
+        el('div', { class: 'modal-head' }, [el('div', { class: 'grow' }, [
+          el('h2', { text: '设置上下文窗口' }),
+          el('div', { class: 'modal-sub', text: `${model.providerName} · ${model.label || model.modelId}` }),
+        ])]),
+        el('div', { class: 'modal-body' }, [
+          el('label', { class: 'client-field' }, [el('span', { text: '上下文窗口 Token' }), input]),
+          el('p', { class: 'hint', text: '填入 100,000–10,000,000 的整数且不要超过上游支持的容量。留空用默认值，下次以网关模式启动 agy 后生效。' }),
+        ]),
+        el('div', { class: 'modal-foot' }, [
+          el('span', { class: 'right' }),
+          clientButton(ctx, '取消', () => ctx.closeModal()),
+          clientButton(ctx, '保存窗口', async () => {
+            if (input.validity?.badInput) throw new Error('请输入整数 Token');
+            const value = input.value.trim();
+            const next = await ctx.api.setAgyContextWindow({ modelKey, windowTokens: value ? Number(value) : null });
+            ctx.state.status = next;
+            ctx.closeModal();
+            ctx.renderCurrent?.(true, { preserveScrollTop: true });
+            ctx.toast('上下文窗口已保存', 'ok');
+          }, { tone: 'btn-accent', icon: 'check' }),
+        ]),
+      ]));
+    } },
+  }, [icon('box', 14)]);
 }
 
 function modelSwitch(ctx, model) {
