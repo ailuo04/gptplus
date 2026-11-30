@@ -150,7 +150,7 @@ function openBalanceConfig(ctx, plugin) {
       ctx.el('p', { class: 'setting-desc', text: '为每个已有提供商选择 Sub2API 或 New API。插件只读取固定额度接口，不发起模型请求；API Key 留在本机主进程，不会发送到 ChatGPT 页面。' }),
       ctx.el('label', { class: 'plugin-config-option' }, [balanceEnabled, ctx.el('span', { class: 'plugin-config-option-copy' }, [ctx.el('strong', { text: '显示当前模型额度' }), ctx.el('span', { class: 'hint', text: '将额度并入四项用量信息栏' })])]),
       fields.size ? ctx.el('div', { class: 'plugin-config-options balance-provider-list' }, rows)
-        : ctx.el('p', { class: 'hint', text: '没有可用的已保存 API Key 提供商。请先在提供商页面添加服务配置。' }),
+        : ctx.el('p', { class: 'hint', text: '没有可用的已保存 API Key 提供商。请先在任一客户端的「提供商管理」添加服务配置。' }),
       ctx.el('label', { class: 'field' }, [
         ctx.el('span', { class: 'label', text: '自动刷新间隔（秒）' }), seconds,
         ctx.el('span', { class: 'hint', text: '范围 10–86400 秒，默认 60 秒。刷新只调用额度查询接口。' }),

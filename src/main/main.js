@@ -499,7 +499,7 @@ function createWindow() {
       try {
         // 给渲染层的初始数据加载留出时间
         await new Promise((r) => setTimeout(r, 2500));
-        // --smoke-view models|settings|providers 切换页面后再抓取
+        // --smoke-view codex|antigravity|orca|settings 切换页面后再抓取
         const smokeView = argValue('--smoke-view');
         if (smokeView) {
           await win.webContents.executeJavaScript(`(() => {
@@ -540,6 +540,9 @@ function createWindow() {
             title: document.title,
             theme: document.documentElement.dataset.theme,
             view: document.getElementById('view-title')?.textContent,
+            clientTabs: Array.from(document.querySelectorAll('[data-client-tab]'), (tab) => tab.dataset.clientTab),
+            providerCards: Array.from(document.querySelectorAll('#view .client-providers-card .pcard-name'), (node) => node.textContent),
+            modelRows: Array.from(document.querySelectorAll('#view .client-models-card .cell-label-text'), (node) => node.textContent),
             switches: Array.from(document.querySelectorAll('#view [role="switch"]')).map((element) => element.getAttribute('aria-label')),
             navItems: Array.from(document.querySelectorAll('[data-nav], .nav-item, nav a, nav button')).map(e => (e.textContent||'').trim()).filter(Boolean),
             textLength: (app.innerText || '').length,

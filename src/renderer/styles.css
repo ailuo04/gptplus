@@ -3712,6 +3712,9 @@ html.is-theme-switching .logs {
 .client-panel .card-head > .client-seg { margin-left: auto; }
 .client-panel-body { display: grid; gap: var(--sp-3); min-width: 0; }
 .card-body.client-panel-body > * + * { margin-top: 0; }
+.client-provider-actions { margin-left: auto; }
+.client-providers-card .grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+.provider-model-assignments .model-mini { margin-top: var(--sp-2); }
 .client-switch { flex-shrink: 0; }
 .client-switch[aria-checked="true"] { border-color: var(--client-color); background: var(--client-soft); }
 .client-switch[aria-checked="true"]::after { background: var(--client-color); }

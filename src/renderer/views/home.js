@@ -246,7 +246,7 @@ function hero(ctx) {
       ? `共 ${modelTotal} 个模型${models.some((m) => !m.enabled) ? ` · ${models.filter((m) => !m.enabled).length} 个已停用` : ' · 支持按客户端隔离绑定'}`
       : '添加一个 Base URL 和 API Key 就能开始',
     jumpLabel: '管理',
-    onJump: () => ctx.navigate('providers'),
+    onJump: () => ctx.navigate('clients'),
     plateKey: 'POOL',
     plateVal: providerCount ? `${enabledModels}/${modelTotal} 已启用` : '待接入上游',
   });
@@ -444,12 +444,12 @@ function nextStep(ctx) {
   }
   if (!inject.enabled && !s.status.antigravity?.enabled && !s.status.orca?.enabled) {
     return enabledModels
-      ? { text: `${enabledModels} 个启用模型可用；选择上方要接通的客户端。`, action: '查看模型', run: () => ctx.navigate('models') }
-      : { text: '没有已启用的模型：先在模型页启用至少一个。', action: '去启用模型', run: () => ctx.navigate('models') };
+      ? { text: `${enabledModels} 个启用模型可用；选择上方要接通的客户端。`, action: '查看客户端', run: () => ctx.navigate('clients') }
+      : { text: '没有已启用的模型：先在对应客户端启用至少一个。', action: '去启用模型', run: () => ctx.navigate('clients') };
   }
   if (ctx.state.relaunchNeeded) {
     // 这里必须真正重启客户端：配置已写入磁盘，但 ChatGPT 只在启动时读取一次，
-    // 把用户带去模型页不会让新配置生效。
+    // 仅打开客户端设置不会让新配置生效。
     return {
       text: '配置已修改，需要重启 ChatGPT 客户端后生效。',
       action: RELAUNCH_ACTION_TEXT,
@@ -590,8 +590,8 @@ function openHomeDiagnosis(ctx) {
           el('div', { class: 'home-diagnostic-heading' }, [el('strong', { text: headings[step.id] || '检查' }), el('span', { class: 'chip ' + tone, text: label })]),
           el('div', { class: 'hint', text: step.detail }),
           step.action === 'models' || step.action === 'settings' ? el('button', {
-            class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => { ctx.closeModal(); ctx.navigate(step.action); } },
-          }, [step.action === 'models' ? '打开模型页' : '打开网关设置']) : null,
+            class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => { ctx.closeModal(); ctx.navigate(step.action === 'models' ? 'codex' : 'settings'); } },
+          }, [step.action === 'models' ? '打开 Codex 模型管理' : '打开网关设置']) : null,
         ]);
       }));
       if (!report.routableModels?.length) return;
@@ -850,8 +850,8 @@ function providersCard(ctx) {
     el('button', {
       class: 'btn btn-sm btn-ghost',
       type: 'button',
-      on: { click: () => ctx.navigate('providers') },
-    }, [el('span', { text: '管理全部' })]),
+      on: { click: () => ctx.navigate('clients') },
+    }, [el('span', { text: '在客户端管理' })]),
   ]);
 
   const list = visible.length
@@ -921,7 +921,7 @@ function shortcutsCard(ctx) {
     el('div', { class: 'home-shortcut-list' }, [
       action('copy', '复制网关地址', address || '网关运行时可用', () => void ctx.copyText(address, '网关地址'), !address),
       action('folder', '打开 Codex 配置目录', '查看模型清单与配置文件', () => void openCodexFolder(ctx)),
-      action('box', '管理注入的模型', '启停、排序与默认模型', () => ctx.navigate('models')),
+      action('box', '管理注入的模型', '启停、排序与默认模型', () => ctx.navigate('codex')),
       action('server', '网关与端口设置', '开关、端口、探活与还原注入', () => ctx.navigate('settings')),
     ]),
   ]);
@@ -1027,8 +1027,8 @@ async function toggleInject(ctx, next) {
   const codexModels = s.clientScopedCounts.codex;
   if (next) {
     if (!codexModels) {
-      ctx.toast('Codex 暂无已启用的模型：请先在「模型」页或 Codex 工作台启用至少一个模型', 'warn');
-      ctx.navigate('models');
+      ctx.toast('Codex 暂无已启用的模型：请先在 Codex 工作台启用至少一个模型', 'warn');
+      ctx.navigate('codex');
       return;
     }
     if (!s.gateway.enabled) {

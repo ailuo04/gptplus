@@ -1,8 +1,10 @@
-import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
+import { renderProviders } from './providers.js';
+import { renderModels } from './models.js';
+import { clientButton, clientPanel, clientOverview, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
 
-const viewState = { limitsDraft: null, limitsError: '', limitsBusy: false, pendingRestore: false, restoreBusy: false };
+const viewState = { limitsDraft: null, limitsError: '', limitsBusy: false, pendingRestore: false, restoreBusy: false, injectWarning: null };
 
-function modelSettings(ctx, { modelLimits, inject, defaultModel, saveDefault, hasModels }) {
+function modelSettings(ctx, { modelLimits, inject }) {
   const { el, icon } = ctx;
   const needsRelaunch = !!ctx.state.relaunchNeeded;
   if (!viewState.limitsDraft) viewState.limitsDraft = {
@@ -37,16 +39,6 @@ function modelSettings(ctx, { modelLimits, inject, defaultModel, saveDefault, ha
     el('div', { class: 'client-settings-rows' }, [
       el('div', { class: 'setting' }, [
         el('div', { class: 'setting-main' }, [
-          el('div', { class: 'setting-title', text: '客户端默认模型' }),
-          el('div', { class: 'setting-desc', text: '用于 ChatGPT / Codex 新建会话。' }),
-        ]),
-        el('div', { class: 'setting-ctl' }, [
-          defaultModel,
-          clientButton(ctx, '设为默认', saveDefault, { icon: 'check', tone: 'btn-accent', disabled: !hasModels }),
-        ]),
-      ]),
-      el('div', { class: 'setting' }, [
-        el('div', { class: 'setting-main' }, [
           el('div', { class: 'setting-title', text: '上下文窗口 Token' }),
           el('div', { class: 'setting-desc', text: '仅声明客户端上下文，不改变模型实际能力。建议不超过最小模型的真实上限。' }),
         ]),
@@ -73,7 +65,7 @@ function modelSettings(ctx, { modelLimits, inject, defaultModel, saveDefault, ha
         text: inject.enabled ? '重启 ChatGPT 后生效。' : '开启注入并重启 ChatGPT 后生效。',
       }) : null,
     ]),
-  ], { description: '默认模型与上下文' });
+  ], { description: '模型上下文' });
 }
 
 function configPaths(ctx, { inject, codex }) {
@@ -211,10 +203,6 @@ export function renderCodex(root, ctx, actions) {
   const modelLimits = state.modelLimits || state.status?.modelLimits || { contextWindow: 1_000_000, autoCompactTokenLimit: null };
   const doc = state.codexPreview;
   const models = (state.models || []).filter((model) => model.enabled && modelHasClient(model, 'codex'));
-  const defaultModel = el('select', { class: 'input', value: inject.defaultModel || '', attrs: { 'aria-label': 'Codex 默认模型' } }, [
-    el('option', { value: '', text: '使用清单第一个模型' }),
-    ...models.map((model) => el('option', { value: model.slug, text: `${model.label || model.slug} · ${model.providerName}` })),
-  ]);
   const update = async (patch) => {
     const next = await ctx.api.setInject(patch);
     state.status = next;
@@ -223,32 +211,55 @@ export function renderCodex(root, ctx, actions) {
     if (patch.enabled !== undefined || inject.enabled) ctx.markRelaunchNeeded?.();
     await ctx.reload('codex');
   };
+  const toggleInjection = async () => {
+    const gateway = state.gateway || state.status?.gateway || {};
+    viewState.injectWarning = null;
+    if (!inject.enabled) {
+      if (!models.length) {
+        viewState.injectWarning = { text: '没有分配给 Codex 的已启用模型，请在下方为 Codex 启用模型。' };
+      } else if (!gateway.enabled || !gateway.running) {
+        viewState.injectWarning = {
+          text: gateway.enabled ? '本地网关已启用但没有在运行，请先启动网关。' : '本地网关未运行，请先在设置中启用网关。',
+          settings: true,
+        };
+      }
+      if (viewState.injectWarning) {
+        ctx.toast(viewState.injectWarning.settings ? '请先启动本地网关：网关未运行' : '没有已启用的模型', 'warn');
+        ctx.renderCurrent(true, { preserveScrollTop: true });
+        return;
+      }
+    }
+    await update({ enabled: !inject.enabled });
+  };
+  const warning = viewState.injectWarning;
+  const notice = inject.enabled && state.relaunchNeeded
+    ? el('div', { class: 'note note-warn relaunch-note', attrs: { role: 'alert' } }, [
+        icon('alert', 15), el('span', { text: '配置已修改，需要重启 ChatGPT 客户端后生效。请点击左侧红色“重启 ChatGPT”。' }),
+      ])
+    : !inject.enabled && warning
+      ? el('div', { class: 'note note-warn', attrs: { role: 'alert' } }, [
+          icon('alert', 15), el('span', { text: warning.text }),
+          warning.settings ? clientButton(ctx, '去设置', () => ctx.navigate('settings')) : null,
+        ])
+      : null;
   actions.replaceChildren(
     clientButton(ctx, '刷新', () => ctx.reload('codex'), { icon: 'refresh' }),
     clientButton(ctx, '重启 ChatGPT', () => clientConfirm(ctx, '重启 ChatGPT', '请先保存正在进行的工作。ChatGPT 将退出并重新读取配置。', () => ctx.relaunchChatGpt(), [], '确认重启'), { icon: 'refresh' }),
   );
   root.replaceChildren(
     clientOverview(ctx, {
-      target: 'codex', enabled: inject.enabled, toggle: () => update({ enabled: !inject.enabled }),
+      target: 'codex', enabled: inject.enabled, toggle: toggleInjection,
       description: '模型注入 · /v1',
       metrics: [
         { label: '注入状态', chip: { text: inject.enabled ? '已注入' : '未注入', tone: inject.enabled ? 'chip-codex' : '' }, value: `${models.length} 个启用模型` },
         { label: '当前默认模型', value: inject.defaultModel || '清单首个模型', mono: !!inject.defaultModel },
         { label: '配置文件状态', value: codex.configExists === false ? '首次注入时创建' : '已就绪' },
       ],
-      notice: state.relaunchNeeded ? el('div', { class: 'note note-warn relaunch-note', attrs: { role: 'alert' } }, [
-        icon('alert', 15), el('span', { text: '配置已修改，需要重启 ChatGPT 客户端后生效。请点击左侧红色“重启 ChatGPT”。' }),
-      ]) : null,
+      notice,
     }),
-    modelSettings(ctx, {
-      modelLimits, inject, defaultModel, hasModels: models.length > 0,
-      saveDefault: () => update({ defaultModel: defaultModel.value || null }),
-    }),
-    clientWorkbenchPanel(ctx, {
-      target: 'codex',
-      defaultModelSlug: inject.defaultModel || '',
-      onSaveDefaultModel: (slug) => update({ defaultModel: slug }),
-    }),
+    modelSettings(ctx, { modelLimits, inject }),
+    renderProviders(ctx, 'codex'),
+    renderModels(ctx, 'codex', inject.defaultModel || '', (slug) => update({ defaultModel: slug })),
     clientPanel(ctx, '配置文件与快照', [
       ...configPaths(ctx, { inject, codex }),
       ...(doc ? [

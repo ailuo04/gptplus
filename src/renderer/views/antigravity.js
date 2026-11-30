@@ -1,4 +1,6 @@
-import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
+import { renderProviders } from './providers.js';
+import { renderModels } from './models.js';
+import { clientButton, clientPanel, clientOverview, clientConfirm, backupPicker, clientPathBar, modelHasClient } from './client-ui.js';
 
 const DOCUMENTS = ['GEMINI.md', 'AGENTS.md', 'hooks.json', 'mcp_config.json'];
 const drafts = new Map();
@@ -138,10 +140,8 @@ export function renderAntigravity(root, ctx, actions) {
       runtime?.executable ? clientPathBar(ctx, 'AGY.EXE', runtime.executable) : null,
       settings,
     ], { description: 'settings.json · 保留最近 10 份快照', trailing: modeSwitch }),
-    clientWorkbenchPanel(ctx, {
-      target: 'antigravity',
-      defaultModelSlug: agyConfig.defaultModel || '',
-    }),
+    renderProviders(ctx, 'antigravity'),
+    renderModels(ctx, 'antigravity', agyConfig.defaultModel || ''),
     clientPanel(ctx, '工作区与规则', [el('div', { class: 'client-toolbar' }, [scopeSelect, docSelect,
       clientButton(ctx, '选择工作区', async () => {
         const selected = await ctx.api.pickAgyWorkspace();

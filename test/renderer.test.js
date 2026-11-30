@@ -137,13 +137,13 @@ test('app.js 引用的每个 DOM id 都存在于 index.html', () => {
 test('微信连接作为插件市场配置子页，不占用侧栏主导航', () => {
   const html = read(HTML);
   const navViews = [...html.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.deepEqual(navViews, ['clients', 'home', 'models', 'plugins', 'providers', 'settings', 'usage'], '侧栏只显示一个客户端入口，且不显示微信连接');
+  assert.deepEqual(navViews, ['clients', 'home', 'plugins', 'settings', 'usage'], '侧栏只显示一个客户端入口，且不显示微信连接');
   assert.doesNotMatch(html, /data-view="weixin"/, '微信连接只能从插件市场配置入口进入');
 
   const src = read(APP);
   const metaBlock = src.slice(src.indexOf('const VIEW_META'), src.indexOf('function renderChrome'));
   const metaViews = [...metaBlock.matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(metaViews, ['antigravity', 'codex', 'home', 'models', 'orca', 'plugins', 'providers', 'settings', 'usage', 'weixin'], '保留原有独立视图及其路由');
+  assert.deepEqual(metaViews, ['antigravity', 'codex', 'home', 'orca', 'plugins', 'settings', 'usage', 'weixin'], '保留原有独立视图及其路由');
   assert.match(src, /state\.view === 'weixin' \? 'plugins' : state\.view/, '进入微信配置页时应保持插件市场导航高亮');
   assert.match(src, /view: 'home'/, '主页应是默认打开的第一个视图');
 });
@@ -299,8 +299,6 @@ test('app.js 从 views 导入的每个符号都真实存在且被调用', () => 
 test('视图渲染函数的签名统一为 (root, ctx, actions)', () => {
   const expected = [
     ['home.js', 'renderHome'],
-    ['providers.js', 'renderProviders'],
-    ['models.js', 'renderModels'],
     ['usage.js', 'renderUsage'],
     ['plugins.js', 'renderPlugins'],
     ['settings.js', 'renderSettings'],
@@ -338,6 +336,7 @@ test('preload 暴露的每个 API 键都在渲染层被调用过', () => {
   assert.ok(keys.length >= 17, `preload 的 API 数量异常：${keys.length}`);
   const sources = allRendererJs();
   for (const key of keys) {
+    if (key === 'moveModel') continue; // 兼容旧接口，现有界面统一走批量拖动排序。
     const hit = sources.find((s) => new RegExp(`\\b${key}\\b`).test(s.src));
     assert.ok(hit, `window.gptplus.${key} 没有任何界面代码调用（漏接 API）`);
   }
@@ -621,17 +620,6 @@ test('渲染层模块可以在无 DOM 环境下 import（顶层无副作用）',
 // ============================================================
 // 8. 关键文案与交互契约
 // ============================================================
-test('模型页给出明确注入状态文案', () => {
-  const src = read(path.join(VIEWS, 'models.js'));
-  assert.match(
-    src,
-    /已注入 \$\{enabledModels\.length\} 个模型 · 重启 ChatGPT 客户端后可在模型选择器中看到/,
-    '必须有一句明确的注入状态说明',
-  );
-  assert.match(src, /setInject/, '模型页必须调用 setInject');
-  assert.match(src, /网关/, '模型页需要提示网关状态');
-});
-
 test('模型排序辅助函数支持把任意拖动项插入目标位置', async () => {
   const tmp = copyRendererToTemp();
   try {
@@ -684,6 +672,10 @@ test('模型拖动预览按整格让位，不做“半格后弹回”的无效�
   }
 });
 
+function renderCodexModelTable(mod, root, ctx) {
+  root.replaceChildren(mod.renderModels(ctx, 'codex', ctx.state.inject?.defaultModel || ctx.state.status?.inject?.defaultModel));
+}
+
 test('松手提交的顺序与拖动预览里行让位显示的顺序一致', async () => {
   const tmp = copyRendererToTemp();
   try {
@@ -708,7 +700,7 @@ test('松手提交的顺序与拖动预览里行让位显示的顺序一致', as
     const runCase = async (deltaY) => {
       saved.length = 0;
       const root = new FakeNode('main');
-      modelsMod.renderModels(root, ctx, new FakeNode('div'));
+      renderCodexModelTable(modelsMod, root, ctx);
       const rows = root.find('tbody-row');
       const rowsBox = root.find('table')[0];
       rows.forEach((row, index) => {
@@ -766,6 +758,8 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
     installFakeDom();
 
     const state = fixtureState();
+    const otherKey = 'p_other::orca-only';
+    state.models.splice(1, 0, { orderKey: otherKey, assignedClients: ['orca'] });
     const ctx = makeCtx(appMod, state);
     const savedOrders = [];
     ctx.api.reorderModels = async ({ orderKeys }) => {
@@ -773,7 +767,7 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
       return state.status;
     };
     const root = new FakeNode('main');
-    modelsMod.renderModels(root, ctx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, root, ctx);
     const rowsBox = root.find('table')[0];
     const rows = root.find('tbody-row');
     assert.equal(rows.length, 3, '测试需要至少三行模型才能验证越过相邻行');
@@ -808,7 +802,8 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
     await rowsBox.listeners.pointerup[0]({ pointerId: 7, clientY: finalY });
 
     const expected = [before[1], before[2], before[0]];
-    assert.deepEqual(savedOrders, [expected], '松手应使用最终坐标提交完整顺序');
+    const fullOrder = [expected[0], otherKey, ...expected.slice(1)];
+    assert.deepEqual(savedOrders, [fullOrder], '松手应按最终坐标提交完整顺序，且保留其他客户端模型的位置');
     assert.deepEqual(
       rowsBox.children.filter((row) => row.classList.contains('tbody-row')).map((row) => row.dataset.orderKey),
       expected,
@@ -816,7 +811,7 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
     );
     assert.deepEqual(
       state.models.map((model) => model.orderKey || `${model.providerId}::${model.modelId}`),
-      expected,
+      fullOrder,
       '内存状态也应同步为新顺序',
     );
   } finally {
@@ -845,8 +840,7 @@ test('页面重绘打断拖拽后，后续拖拽仍能生效', async () => {
     };
 
     const root = new FakeNode('main');
-    const actions = new FakeNode('div');
-    modelsMod.renderModels(root, ctx, actions);
+    renderCodexModelTable(modelsMod, root, ctx);
 
     const prepare = (rows) => rows.map((row, index) => {
       row.classList.add('tbody-row');
@@ -863,7 +857,7 @@ test('页面重绘打断拖拽后，后续拖拽仍能生效', async () => {
 
     // 模拟拖拽途中页面被重绘（点刷新、其它操作触发 reload 等）
     root.replaceChildren();
-    modelsMod.renderModels(root, ctx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, root, ctx);
     const handlesAfter = prepare(root.find('tbody-row'));
     const rowsBox = root.find('table')[0];
 
@@ -1398,9 +1392,10 @@ function makeApi(state, calls) {
     },
     setClientDefaultModel: async ({ client, model }) => {
       calls.push(['setClientDefaultModel', { client, model }]);
+      const key = client === 'codex' ? 'inject' : client;
       state.status = {
         ...state.status,
-        [client]: { ...(state.status?.[client] || {}), defaultModel: model || null },
+        [key]: { ...(state.status?.[key] || {}), defaultModel: model || null },
       };
       return state.status;
     },
@@ -1565,8 +1560,7 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     const emptyState = fixtureState({ providers: [], models: [], status: { ...fixtureState().status, providers: 0, models: 0 } });
     let ctx = makeCtx(appMod, emptyState);
     let root = new FakeNode('main');
-    let actions = new FakeNode('div');
-    providersMod.renderProviders(root, ctx, actions);
+    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
     assert.match(root.allText(), /还没有任何提供商/, '空状态必须给出引导');
     assert.match(root.allText(), /添加提供商/, '空状态必须有添加入口');
 
@@ -1574,8 +1568,7 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     const state = fixtureState();
     ctx = makeCtx(appMod, state);
     root = new FakeNode('main');
-    actions = new FakeNode('div');
-    providersMod.renderProviders(root, ctx, actions);
+    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
 
     const providerText = root.allText();
     assert.match(providerText, /梦幻API/, '卡片应显示提供商名称');
@@ -1619,24 +1612,13 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     assert.equal(passwordInput.value, 'sk-super-secret-1234', '表单里应能编辑真实 Key，但以密码框呈现');
     providersMod.closeProviderForm();
 
-    // --- 模型页：注入已开启 ---
+    // --- 客户端模型表：标记新增模型 ---
     const badgeState = fixtureState();
     badgeState.models[0].isNew = true;
     const modelsCtx = makeCtx(appMod, badgeState);
     const mRoot = new FakeNode('main');
-    const mActions = new FakeNode('div');
-    modelsMod.renderModels(mRoot, modelsCtx, mActions);
-    const modelsText = mRoot.allText();
-    assert.match(
-      modelsText,
-      /已注入 2 个模型 · 重启 ChatGPT 客户端后可在模型选择器中看到/,
-      '必须给出具体的注入状态说明',
-    );
-    assert.match(modelsText, /p_demo0001__gpt-6\.1-sol/, '模型表应显示 slug');
-    assert.match(modelsText, /1 · 提供商/, '应有链路第一步');
-    assert.match(modelsText, /2 · 本地网关/, '应有链路第二步');
-    assert.match(modelsText, /3 · ChatGPT 客户端/, '应有链路第三步');
-    assert.match(modelsText, /默认模型/, '应有默认模型选择器');
+    renderCodexModelTable(modelsMod, mRoot, modelsCtx);
+    assert.match(mRoot.allText(), /p_demo0001__gpt-6\.1-sol/, '模型表应显示 slug');
     const badgeRow = mRoot.find('tbody-row')[0];
     assert.ok(badgeRow.children[0].find('chip-warn').length, '模型页的新增标记应位于模型名右侧');
     assert.equal(badgeRow.children[4].find('chip-warn').length, 0, '模型页的新增标记不应挤进推理列导致错位');
@@ -1644,8 +1626,8 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     // --- 模型页：空状态 ---
     const noModels = makeCtx(appMod, fixtureState({ models: [], inject: { enabled: false, catalogPath: null, defaultModel: null } }));
     const nmRoot = new FakeNode('main');
-    modelsMod.renderModels(nmRoot, noModels, new FakeNode('div'));
-    assert.match(nmRoot.allText(), /还没有可注入的模型/, '模型页空状态必须有引导');
+    renderCodexModelTable(modelsMod, nmRoot, noModels);
+    assert.match(nmRoot.allText(), /当前客户端还没有分配模型/, '模型页空状态必须有引导');
 
     // --- 设置页 ---
     const settingsCtx = makeCtx(appMod, fixtureState());
@@ -2146,7 +2128,7 @@ test('主页「下一步」：配置待生效时给的是重启 ChatGPT，而不
     click(action[0]);
     await flush();
     assert.equal(callsOf(ctx, 'relaunchChatGpt').length, 1, '确认后必须调用全局重启入口');
-    assert.equal(callsOf(ctx, 'navigate').filter((call) => call[1] === 'models').length, 0, '重启动作不应跳转到模型页');
+    assert.equal(callsOf(ctx, 'navigate').length, 0, '重启动作不应跳转到其他页面');
     assert.equal(state.relaunchNeeded, false, '重启成功后待重启状态应清除');
   } finally {
     delete globalThis.document;
@@ -2319,7 +2301,7 @@ test('三个客户端先展示连接总览，再显示本机设置及专属功�
       module[render](root, ctx, actions);
       const headings = root.children.map((panel) => panel.findTag('h2')[0]?.textContent);
       assert.deepEqual(headings.slice(0, 2), ['连接总览', '本机设置'], view);
-      assert.ok(headings.includes('专属提供商与模型'), view);
+      assert.deepEqual(headings.slice(2, 4), ['提供商管理', '模型管理'], view);
       assert.ok(headings.slice(2).includes(feature), view);
       assert.equal(byAttr(root.children[0], 'aria-label', label).length, 1, view);
       assert.equal(actions.children[0].textContent, '刷新', view);
@@ -2430,8 +2412,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       return { providers: state.providers, counts: { overwritten: 1, added: 1, skipped: 0 } };
     };
     const root = new FakeNode('main');
-    const actions = new FakeNode('div');
-    providersMod.renderProviders(root, ctx, actions);
+    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
     let prevented = 0;
     const event = (files = []) => ({ dataTransfer: { types: ['Files'], files },
       preventDefault() { prevented += 1; }, stopPropagation() {} });
@@ -2467,7 +2448,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
         assert.equal(dropOverlay.hidden, true, '放下文件后必须清除接收态');
       }
       else {
-        click(buttonsWithText(actions, '导入配置')[0]);
+        click(buttonsWithText(root, '导入配置')[0]);
         if (mode === 'pick') click(buttonsWithText(modal, '选择文件')[0]);
         else {
           const zone = modal.find('provider-import-dropzone')[0];
@@ -2508,14 +2489,14 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       [{ name: 'huge.gptplus-providers', size: 2 * 1024 * 1024 + 1 }, /大小限制/],
     ];
     for (const [invalid, message] of cases) {
-      click(buttonsWithText(actions, '导入配置')[0]);
+      click(buttonsWithText(root, '导入配置')[0]);
       modal.find('provider-import-dropzone')[0].listeners.drop[0](event([{ ...invalid,
         arrayBuffer: async () => { reads += 1; return new ArrayBuffer(1); } }]));
       await flush();
       assert.match(modal.allText(), message);
     }
     assert.equal(reads, 0, '非法类型、空文件和超大文件必须在读取前拒绝');
-    click(buttonsWithText(actions, '导入配置')[0]);
+    click(buttonsWithText(root, '导入配置')[0]);
     modal.find('provider-import-dropzone')[0].listeners.drop[0](event([file(), file()]));
     await flush();
     assert.match(modal.allText(), /一次只能导入一个/);
@@ -2534,7 +2515,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       transfer.encryptProviderConfigPortable(transfer.createExportPayload(state, input.providerIds));
       return { count: input.providerIds?.length || state.providers.length };
     };
-    click(buttonsWithText(actions, '导出全部')[0]);
+    click(buttonsWithText(root, '导出全部')[0]);
     assert.equal(byAttr(modal, 'type', 'password').length, 0, '导出弹窗不得出现密码输入框');
     const range = modal.find('provider-transfer-list')[0].findTag('input')[1];
     range.checked = false;
@@ -2783,7 +2764,7 @@ test('模型测试结果：按模型把失败置顶，独立显示项目与原�
       { modelId: first.id, capability: 'stream', ok: false, error: '请求超时（10 秒）', latencyMs: 10000 },
     ] });
     const root = new FakeNode('main');
-    providersMod.renderProviders(root, ctx, new FakeNode('div'));
+    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
     click(buttonsWithText(root, '测试连接')[0]);
     const modal = callsOf(ctx, 'openModal')[0][1];
     click(buttonsWithText(modal, '开始测试')[0]);
@@ -2819,7 +2800,7 @@ test('提供商页：测试连接 / 删除 / 保存 / 从 /models 拉取都能�
     const state = fixtureState();
     const ctx = makeCtx(appMod, state);
     const root = new FakeNode('main');
-    providersMod.renderProviders(root, ctx, new FakeNode('div'));
+    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
     click(buttonsWithText(root, '测试连接')[0]);
     const testModal = ctx._calls.find((call) => call[0] === 'openModal')?.[1];
     assert.ok(testModal, '已有模型时应先打开模型选择与测试结果弹窗');
@@ -2925,11 +2906,11 @@ test('提供商页：测试连接 / 删除 / 保存 / 从 /models 拉取都能�
   }
 });
 
-test('模型页：网关没运行时注入开关被拦下，并给出指引', async () => {
+test('Codex 客户端：网关没运行时注入开关被拦下，并给出指引', async () => {
   const tmp = copyRendererToTemp();
   try {
     const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
-    const modelsMod = await import(pathToFileURL(path.join(tmp, 'views', 'models.js')).href);
+    const codexMod = await import(pathToFileURL(path.join(tmp, 'views', 'codex.js')).href);
     installFakeDom();
 
     const state = fixtureState({
@@ -2943,8 +2924,8 @@ test('模型页：网关没运行时注入开关被拦下，并给出指引', as
     });
     const ctx = makeCtx(appMod, state);
     const root = new FakeNode('main');
-    modelsMod.renderModels(root, ctx, new FakeNode('div'));
-    const switches = root.find('switch');
+    codexMod.renderCodex(root, ctx, new FakeNode('div'));
+    const switches = byAttr(root, 'aria-label', 'Codex 网关通道');
     const modelSwitches = root.find('model-switch');
     assert.equal(switches.length, 1, '链路末端应只有一个注入开关');
     assert.equal(modelSwitches.length, 3, '模型表中每个模型应有一个状态开关');
@@ -2956,7 +2937,7 @@ test('模型页：网关没运行时注入开关被拦下，并给出指引', as
 
     // 重新渲染后应看到带「去设置」按钮的黄色提示
     const rerendered = new FakeNode('main');
-    modelsMod.renderModels(rerendered, ctx, new FakeNode('div'));
+    codexMod.renderCodex(rerendered, ctx, new FakeNode('div'));
     assert.match(rerendered.allText(), /本地网关已启用但没有在运行/, '应给出可操作的原因说明');
     assert.ok(buttonsWithText(rerendered, '去设置').length, '提示里应有跳转设置的入口');
 
@@ -2978,7 +2959,7 @@ test('模型页：网关没运行时注入开关被拦下，并给出指引', as
     });
     const disabledCtx = makeCtx(appMod, disabled);
     const disabledRoot = new FakeNode('main');
-    modelsMod.renderModels(disabledRoot, disabledCtx, new FakeNode('div'));
+    codexMod.renderCodex(disabledRoot, disabledCtx, new FakeNode('div'));
     click(disabledRoot.find('switch')[0]);
     await flush();
     assert.equal(callsOf(disabledCtx, 'setInject').length, 0, '没有启用模型时不应调用 setInject');
@@ -2987,16 +2968,15 @@ test('模型页：网关没运行时注入开关被拦下，并给出指引', as
     // 网关正常时，切换注入会真的调用 setInject
     const ok = makeCtx(appMod, fixtureState());
     const okRoot = new FakeNode('main');
-    const okActions = new FakeNode('div');
-    modelsMod.renderModels(okRoot, ok, okActions);
+    codexMod.renderCodex(okRoot, ok, new FakeNode('div'));
     click(okRoot.find('switch')[0]);
     await flush();
     assert.deepEqual(callsOf(ok, 'setInject'), [['setInject', { enabled: false }]], '已注入时应能关闭注入');
 
     // 设为默认
-    click(buttonsWithText(okRoot, '设为默认')[0]);
+    click(buttonsWithText(okRoot.find('client-models-card')[0], '设为默认')[0]);
     await flush();
-    assert.deepEqual(callsOf(ok, 'setInject')[1], ['setInject', { defaultModel: 'p_demo0001__claude-x' }]);
+    assert.deepEqual(callsOf(ok, 'setClientDefaultModel').at(-1), ['setClientDefaultModel', { client: 'codex', model: 'p_demo0001__claude-x' }]);
 
   } finally {
     delete globalThis.document;
@@ -3016,7 +2996,7 @@ test('模型页：任意模型都能从行内删除，且要经过二次确认',
     const state = fixtureState();
     const ctx = makeCtx(appMod, state);
     const root = new FakeNode('main');
-    modelsMod.renderModels(root, ctx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, root, ctx);
 
     const deleteButtons = root.find('model-delete');
     assert.equal(deleteButtons.length, 3, '每个模型行都必须有删除入口，包括已停用的模型');
@@ -3057,7 +3037,7 @@ test('模型页：任意模型都能从行内删除，且要经过二次确认',
     // 删除默认模型时，弹窗要说明默认值会转移
     const defaultCtx = makeCtx(appMod, fixtureState());
     const defaultRoot = new FakeNode('main');
-    modelsMod.renderModels(defaultRoot, defaultCtx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, defaultRoot, defaultCtx);
     click(defaultRoot.find('model-delete')[0]);
     assert.match(
       callsOf(defaultCtx, 'openModal')[0][1].allText(),
@@ -3078,7 +3058,7 @@ test('模型页：任意模型都能从行内删除，且要经过二次确认',
     });
     const lastCtx = makeCtx(appMod, onlyOne);
     const lastRoot = new FakeNode('main');
-    modelsMod.renderModels(lastRoot, lastCtx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, lastRoot, lastCtx);
     click(lastRoot.find('model-delete')[0]);
     assert.match(
       callsOf(lastCtx, 'openModal')[0][1].allText(),
@@ -3721,18 +3701,17 @@ test('模型页：默认模型标注只跟着真正写进配置的 slug', async 
     });
     const ctx = makeCtx(appMod, state);
     const root = new FakeNode('main');
-    modelsMod.renderModels(root, ctx, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, root, ctx);
     assert.equal(
       findNodes(root, (n) => n.textContent === '当前默认').length,
       0,
       '没有真正设置默认模型时不能给任何行打「当前默认」',
     );
-    assert.match(root.allText(), /未设置/, '默认模型应显示未设置');
 
     const hasClass = (n, name) => String(n.className || '').split(/\s+/).includes(name);
     const withDefault = makeCtx(appMod, fixtureState());
     const root2 = new FakeNode('main');
-    modelsMod.renderModels(root2, withDefault, new FakeNode('div'));
+    renderCodexModelTable(modelsMod, root2, withDefault);
     const offRow = findNodes(root2, (n) => hasClass(n, 'tbody-row') && hasClass(n, 'is-off'));
     assert.ok(offRow.length, '应存在停用模型行');
     const btn = findNodes(offRow[0], (n) => n.tagName === 'BUTTON' && n.textContent.includes('设为默认'))[0];
@@ -4536,12 +4515,11 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [appMod, homeMod, orcaMod, providersMod, modelsMod] = await Promise.all([
+    const [appMod, homeMod, orcaMod, providersMod] = await Promise.all([
       load('app.js'),
       load('views/home.js'),
       load('views/orca.js'),
       load('views/providers.js'),
-      load('views/models.js'),
     ]);
     installFakeDom();
 
@@ -4620,8 +4598,6 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
     const ctx = makeCtx(appMod, state, calls);
     ctx.renderCurrent = () => {
       if (state.view === 'orca') orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
-      if (state.view === 'providers') providersMod.renderProviders(providerRoot, ctx, new FakeNode('div'));
-      if (state.view === 'models') modelsMod.renderModels(modelRoot, ctx, new FakeNode('div'));
     };
 
     // 1) 首页三列客户端卡片：独立统计与预设专属客户端新建入口
@@ -4644,7 +4620,7 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
     orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
     assert.match(clientRoot.allText(), /Orca 专属工作台/);
     assert.match(clientRoot.allText(), /Orca 专属/);
-    assert.match(clientRoot.allText(), /接入其他已有提供商（1）/);
+    assert.match(clientRoot.allText(), /接入已有提供商（1）/);
 
     const defaultSelect = byAttr(clientRoot, 'aria-label', 'Orca 专属默认模型')[0];
     assert.ok(defaultSelect, '客户端工作台应提供专属默认模型选择器');
@@ -4668,15 +4644,11 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
       'setProviderClients',
       { providerId: 'p_codex', clients: ['codex', 'orca'] },
     ]);
-    assert.match(clientRoot.allText(), /共享 · Codex \/ Orca/, '接入后应更新为多客户端共享徽标');
+    assert.equal(byAttr(clientRoot, 'aria-label', 'Codex专供 适用客户端 Orca')[0].getAttribute('aria-pressed'), 'true');
 
-    // 3) 提供商页：客户端筛选、卡片分区胶囊、保留复制 API Key 按钮、预设专属客户端表单
-    state.view = 'providers';
-    const providerRoot = new FakeNode('main');
-    providersMod.renderProviders(providerRoot, ctx, new FakeNode('div'));
-    assert.equal(byAttr(providerRoot, 'title', '复制 API Key').length, 2, '提供商卡片必须保留复制 API Key 入口');
-
-    const agyScopeBtn = byAttr(providerRoot, 'aria-label', 'Orca专供 适用客户端 Antigravity')[0];
+    // 3) 完整提供商卡片现在就在客户端页：保留复制 API Key 和适用客户端开关。
+    assert.equal(byAttr(clientRoot, 'title', '复制 API Key').length, 2, '提供商卡片必须保留复制 API Key 入口');
+    const agyScopeBtn = byAttr(clientRoot, 'aria-label', 'Orca专供 适用客户端 Antigravity')[0];
     assert.equal(agyScopeBtn.getAttribute('aria-pressed'), 'false');
     click(agyScopeBtn);
     await flush();
@@ -4691,19 +4663,18 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
     assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Antigravity')[0].getAttribute('aria-pressed'), 'true');
     assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Orca')[0].getAttribute('aria-pressed'), 'false');
 
-    // 4) 模型页：紧凑客户端胶囊独立分发模型
-    state.view = 'models';
-    const modelRoot = new FakeNode('main');
-    modelsMod.renderModels(modelRoot, ctx, new FakeNode('div'));
-    const modelOrcaPill = byAttr(modelRoot, 'aria-label', 'GPT-5 Codex 分发客户端 Orca')[0];
-    assert.ok(modelOrcaPill, '已接入多客户端的提供商模型行应展示对应客户端胶囊');
-    assert.equal(modelOrcaPill.getAttribute('aria-pressed'), 'false');
-    click(modelOrcaPill);
+    // 4) 客户端页接入单个模型后，它会出现在当前客户端的管理表中。
+    state.view = 'orca';
+    orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
+    const incoming = byAttr(clientRoot, 'aria-label', 'Orca 模型 GPT-5 Codex')[0];
+    assert.equal(incoming.getAttribute('aria-pressed'), 'false');
+    click(incoming);
     await flush();
     assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), [
       'setModelClients',
-      { providerId: 'p_codex', modelId: 'gpt-5-codex', clients: ['codex', 'orca'], ensureEnabled: undefined },
+      { providerId: 'p_codex', modelId: 'gpt-5-codex', clients: ['codex', 'orca'], ensureEnabled: true },
     ]);
+    assert.ok(clientRoot.find('tbody-row').some((row) => row.dataset.orderKey === 'p_codex::gpt-5-codex'));
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -4723,7 +4694,7 @@ test('提供商客户端开关即时反馈，连续点按不丢失，保存失�
     provider.clients = ['codex'];
     const ctx = makeCtx(app, state);
     const root = new FakeNode('main');
-    const render = () => renderProviders(root, ctx, new FakeNode('div'));
+    const render = () => root.replaceChildren(renderProviders(ctx, 'codex'));
     ctx.renderCurrent = render;
     const save = ctx.api.setProviderClients;
     const pending = [];
@@ -4749,18 +4720,132 @@ test('提供商客户端开关即时反馈，连续点按不丢失，保存失�
     pending[0].resolve();
     await flush();
     assert.deepEqual(pending[1].request.clients, ['antigravity', 'orca']);
-    assert.equal(pressed('Antigravity'), 'true', '先前响应不能覆盖尚未保存的选择');
+    render();
+    assert.equal(pressed('Antigravity'), 'true', '先前响应不能覆盖尚未保存的选择，也不应在未完成时移出列表');
     pending[1].reject(new Error('写入失败'));
     await flush();
-    assert.deepEqual(['Codex', 'Antigravity', 'Orca'].map(pressed), ['false', 'false', 'false']);
+    assert.equal(pill('Codex'), undefined, '应回到已保存的未分配状态，提供商从当前客户端移到资源池');
     assert.equal(callsOf(ctx, 'toastError').length, 1);
 
-    click(pill('Orca'));
-    assert.equal(pressed('Orca'), 'true');
+    click(buttonsWithText(root, `${provider.name} (${provider.models.length})`)[0]);
     pending[2].resolve();
     await flush();
-    assert.deepEqual(state.providers[0].clients, ['orca']);
-    assert.equal(pressed('Orca'), 'true');
+    assert.deepEqual(state.providers[0].clients, ['codex']);
+    assert.equal(pressed('Codex'), 'true');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('客户端内的模型表只列当前客户端模型，不显示全部筛选或逐行客户端提示', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, codex, agy, orca] = await Promise.all([
+      load('app.js'), load('views/codex.js'), load('views/antigravity.js'), load('views/orca.js'),
+    ]);
+    installFakeDom();
+    const state = fixtureState();
+    const names = ['Codex 专用模型', 'Antigravity 专用模型', 'Orca 专用模型'];
+    state.models.forEach((model, index) => {
+      model.label = names[index];
+      model.assignedClients = [['codex'], ['antigravity'], ['orca']][index];
+      model.enabled = true;
+    });
+    const ctx = makeCtx(app, state);
+    const renderers = [codex.renderCodex, agy.renderAntigravity, orca.renderOrca];
+    for (const [index, client] of ['codex', 'antigravity', 'orca'].entries()) {
+      state.view = client;
+      const root = new FakeNode('main');
+      renderers[index](root, ctx, new FakeNode('div'));
+      const rows = root.find('tbody-row');
+      assert.equal(rows.length, 1, `${client} should show its model in the managed table`);
+      assert.equal(rows[0].find('cell-label-text')[0].textContent, names[index]);
+      assert.equal(rows[0].find('client-scope-pill').length, 0);
+      assert.equal(root.find('client-filter-bar').length, 0);
+      assert.doesNotMatch(root.allText(), /全部模型/);
+      if (index > 0) {
+        click(buttonsWithText(rows[0], '设为默认')[0]);
+        await flush();
+        assert.deepEqual(callsOf(ctx, 'setClientDefaultModel').at(-1), [
+          'setClientDefaultModel', { client, model: state.models[index].slug },
+        ]);
+      }
+    }
+    const remote = {
+      providerId: 'remote_peer', modelId: 'provider::peer-model', label: '远端专用模型', slug: 'remote_peer__provider::peer-model',
+      orderKey: 'remote_peer::provider::peer-model', remote: true, assignedClients: ['codex'], enabled: true,
+    };
+    state.models.push(remote);
+    state.view = 'orca';
+    const root = new FakeNode('main');
+    ctx.renderCurrent = () => orca.renderOrca(root, ctx, new FakeNode('div'));
+    ctx.renderCurrent();
+    assert.equal(root.find('tbody-row').length, 1, '未分配的远端模型不应出现在模型管理表');
+    click(byAttr(root, 'aria-label', '接入远端专用模型')[0]);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1)[1], {
+      providerId: 'remote_peer', modelId: 'provider::peer-model', clients: ['codex', 'orca'], ensureEnabled: true,
+    });
+    assert.ok(root.find('tbody-row').some((row) => row.dataset.orderKey === remote.orderKey));
+    click(byAttr(root, 'aria-label', '移出远端专用模型')[0]);
+    await flush();
+    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1)[1].clients, ['codex']);
+    assert.equal(root.find('tbody-row').length, 1, '仅从当前客户端移出，不应删除远端模型');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('三个客户端直接管理各自的提供商，接入未分配提供商后保留完整卡片功能', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, { renderCodex }, { renderAntigravity }, { renderOrca }] = await Promise.all([
+      load('app.js'), load('views/codex.js'), load('views/antigravity.js'), load('views/orca.js'),
+    ]);
+    installFakeDom();
+    const state = fixtureState({ providers: [
+      { id: 'p_a', name: '第一个上游', apiKey: 'test-key-one', clients: ['codex', 'orca'], models: [] },
+      { id: 'p_b', name: '第二个上游', apiKey: 'test-key-two', clients: ['antigravity'], models: [] },
+      { id: 'p_detached', name: '待接入上游', apiKey: 'test-key-detached', clients: [], models: [] },
+    ] });
+    const ctx = makeCtx(app, state);
+    ctx.copyText = async (text) => { ctx._calls.push(['copyText', text]); };
+    const root = new FakeNode('main');
+    const renderers = { codex: renderCodex, antigravity: renderAntigravity, orca: renderOrca };
+    ctx.renderCurrent = () => renderers[state.view](root, ctx, new FakeNode('div'));
+    const names = () => root.find('pcard-name').map((node) => node.textContent);
+    for (const [client, name] of [['codex', '第一个上游'], ['antigravity', '第二个上游'], ['orca', '第一个上游']]) {
+      state.view = client;
+      ctx.renderCurrent();
+      assert.deepEqual(names(), [name], `${client} only shows providers assigned to it`);
+      const [card] = root.find('pcard');
+      assert.equal(byAttr(card, 'aria-label', '复制 API Key').length, 1);
+      assert.equal(buttonsWithText(card, '测试连接').length, 1);
+      assert.equal(buttonsWithText(card, '编辑').length, 1);
+      assert.equal(byAttr(card, 'aria-label', `${name} 适用客户端 Orca`).length, 1);
+      click(buttonsWithText(root, '添加提供商')[0]);
+      const form = callsOf(ctx, 'openModal').at(-1)[1];
+      assert.deepEqual(['Codex', 'Antigravity', 'Orca'].map((label) => byAttr(form, 'aria-label', `适用客户端 ${label}`)[0].getAttribute('aria-pressed')),
+        ['codex', 'antigravity', 'orca'].map((id) => String(id === client)));
+    }
+    click(byAttr(root.find('pcard')[0], 'aria-label', '复制 API Key')[0]);
+    assert.deepEqual(callsOf(ctx, 'copyText').at(-1), ['copyText', 'test-key-one']);
+    click(buttonsWithText(root, '待接入上游 (0)')[0]);
+    await flush();
+    assert.deepEqual(state.providers.find((p) => p.id === 'p_detached').clients, ['orca']);
+    assert.deepEqual(names(), ['第一个上游', '待接入上游']);
+    click(byAttr(root, 'aria-label', '待接入上游 适用客户端 Orca')[0]);
+    await flush();
+    assert.deepEqual(names(), ['第一个上游']);
+    assert.ok(buttonsWithText(root, '待接入上游 (0)').length, '取消最后一项分配后仍可重新接入');
   } finally {
     delete globalThis.document;
     delete globalThis.window;

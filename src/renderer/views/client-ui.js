@@ -98,7 +98,7 @@ export function clientOverview(ctx, { target, enabled, toggle, description, metr
       ]),
       el('div', {
         class: 'client-overview-sub',
-        text: '可在此独立绑定提供商、按客户端启停模型并指定专属默认模型，互不干扰其他客户端。',
+        text: '可在此绑定提供商、选择当前客户端使用的模型，并设置专属默认模型。',
       }),
     ]),
   ]);
@@ -130,15 +130,11 @@ function clientMetaGrid(ctx, items) {
     ])));
 }
 
-export function clientWorkbenchPanel(ctx, { target, defaultModelSlug = '', onSaveDefaultModel } = {}) {
+export function clientModelOptions(ctx, { target, defaultModelSlug = '', onSaveDefaultModel } = {}) {
   const { el, icon, state } = ctx;
   const clientName = CLIENT_NAMES[target] || target;
-  const providers = Array.isArray(state.providers) ? state.providers : [];
   const allModels = Array.isArray(state.models) ? state.models : [];
-  const assignedProviders = providers.filter((p) => providerHasClient(p, target));
-  const unassignedProviders = providers.filter((p) => !providerHasClient(p, target));
   const scopedEnabledModels = allModels.filter((m) => m.enabled && modelHasClient(m, target));
-  const remoteScopedModels = allModels.filter((m) => m.remote && modelHasClient(m, target));
 
   const defaultSelect = el('select', {
     class: 'input wb-default-select',
@@ -194,172 +190,79 @@ export function clientWorkbenchPanel(ctx, { target, defaultModelSlug = '', onSav
     ]),
   ]);
 
-  const toggleProviderForClient = async (provider, attach) => {
-    const current = normalizeClientList(provider.clients, true);
-    const next = attach
-      ? normalizeClientList([...current, target], false)
-      : current.filter((id) => id !== target);
-    const res = await ctx.api.setProviderClients({ providerId: provider.id, clients: next });
-    applyPartitionResult(ctx, res, target === 'codex');
-    ctx.toast(
-      attach ? `已将「${provider.name}」接入 ${clientName}` : `已将「${provider.name}」移出 ${clientName}`,
-      'ok',
-    );
-  };
-
-  const toggleModelForClient = async (provider, model) => {
-    const current = effectiveProviderModelClients(provider, model);
-    const activeForTarget = model.enabled !== false && current.includes(target);
-    const next = activeForTarget
-      ? current.filter((id) => id !== target)
-      : normalizeClientList([...current, target], false);
-    const res = await ctx.api.setModelClients({
-      providerId: provider.id,
-      modelId: model.id,
-      clients: next,
-      ensureEnabled: !activeForTarget,
-    });
-    applyPartitionResult(ctx, res, target === 'codex');
-  };
-
-  const cards = assignedProviders.map((provider) => {
-    const pClients = normalizeClientList(provider.clients, true);
-    const isExclusive = pClients.length === 1 && pClients[0] === target;
-    const pModels = Array.isArray(provider.models) ? provider.models : [];
-    const activeCount = pModels.filter(
-      (m) => m.enabled !== false && effectiveProviderModelClients(provider, m).includes(target),
-    ).length;
-
-    return el('article', {
-      class: `wb-pcard client-${target}${provider.enabled === false ? ' is-off' : ''}`,
-    }, [
-      el('div', { class: 'wb-pcard-head' }, [
-        el('span', { class: `dot ${provider.enabled === false ? 'dot-off' : activeCount ? 'dot-ok' : 'dot-warn'}` }),
-        el('div', { class: 'wb-pcard-title-wrap' }, [
-          el('div', { class: 'wb-pcard-title-row' }, [
-            el('strong', { class: 'wb-pcard-name ellipsis', text: provider.name || '(未命名)' }),
-            el('span', { class: 'chip', text: API_SHORT_LABELS[provider.api] || provider.api || 'OpenAI' }),
-            el('span', {
-              class: `wb-scope-badge${isExclusive ? ' is-exclusive' : ''}`,
-              text: isExclusive ? `${clientName} 专属` : `共享 · ${pClients.map((c) => CLIENT_NAMES[c]).join(' / ')}`,
-            }),
-          ]),
-          el('div', {
-            class: 'wb-pcard-url mono ellipsis',
-            title: provider.baseUrl || '',
-            text: provider.baseUrl || '未填写 Base URL',
-          }),
-        ]),
-        el('div', { class: 'wb-pcard-actions' }, [
-          el('button', {
-            class: 'btn btn-xs btn-ghost',
-            type: 'button',
-            title: `编辑提供商 ${provider.name}`,
-            on: { click: () => ctx.openProviderForm(provider.id) },
-          }, [icon('pencil', 12), el('span', { text: '编辑' })]),
-          clientButton(ctx, '移出', () => toggleProviderForClient(provider, false), {
-            size: 'btn-xs',
-            title: `将「${provider.name}」从 ${clientName} 移除（不删除提供商本身）`,
-          }),
-        ]),
-      ]),
-      el('div', { class: 'wb-pcard-models' }, pModels.length
-        ? pModels.map((m) => {
-            const mClients = effectiveProviderModelClients(provider, m);
-            const onForTarget = provider.enabled !== false && m.enabled !== false && mClients.includes(target);
-            return el('button', {
-              class: `wb-model-pill${onForTarget ? ' is-on' : ' is-off'}`,
-              type: 'button',
-              title: onForTarget
-                ? `已对 ${clientName} 启用 · 点击从此客户端停用`
-                : `未对 ${clientName} 启用 · 点击为此客户端开启`,
-              attrs: {
-                'aria-pressed': onForTarget ? 'true' : 'false',
-                'aria-label': `${clientName} 模型 ${m.label || m.id}`,
-              },
-              on: { click: () => void toggleModelForClient(provider, m) },
-            }, [
-              el('span', { class: 'wb-model-pill-dot', attrs: { 'aria-hidden': 'true' } }),
-              el('span', { class: 'wb-model-pill-text ellipsis', text: m.label || m.id }),
-            ]);
-          })
-        : [el('span', { class: 'hint', text: '暂无模型，点击右上「编辑」拉取或添加模型' })]),
-    ]);
-  });
-
-  const providerSection = cards.length
-    ? el('div', { class: 'wb-provider-grid' }, cards)
-    : el('div', { class: 'wb-empty' }, [
-        el('div', { class: 'wb-empty-title', text: `${clientName} 还没有绑定专属提供商` }),
-        el('div', {
-          class: 'wb-empty-desc',
-          text: unassignedProviders.length
-            ? '可从下方已有提供商一键接入，或直接新建仅服务于当前客户端的专属提供商。'
-            : '点击右上角「+ 新增专属提供商」，添加只归属于当前客户端的上游接口与模型。',
-        }),
-        el('div', { class: 'wb-empty-actions' }, [
-          el('button', {
-            class: 'btn btn-sm btn-primary',
-            type: 'button',
-            on: { click: () => ctx.openProviderForm(null, { defaultClients: [target] }) },
-          }, [icon('plus', 13), el('span', { text: `新增 ${clientName} 专属提供商` })]),
-        ]),
+  const remoteModels = allModels.filter((model) => model.remote && !model.hidden);
+  const remotePool = remoteModels.length ? el('details', { class: 'client-preview' }, [
+    el('summary', { text: '分配远端模型' }),
+    el('div', { class: 'client-list' }, remoteModels.map((model) => {
+      const assigned = modelHasClient(model, target);
+      const label = model.label || model.modelId;
+      const action = assigned ? '移出' : '接入';
+      const button = clientButton(ctx, action, async () => {
+        const clients = CLIENT_ORDER.filter((id) => id === target ? !assigned : modelHasClient(model, id));
+        const res = await ctx.api.setModelClients({
+          providerId: model.providerId, modelId: model.modelId, clients, ensureEnabled: !assigned,
+        });
+        applyPartitionResult(ctx, res, target === 'codex');
+      }, { size: 'btn-xs' });
+      button.setAttribute('aria-label', action + label);
+      return el('div', { class: 'client-data-row' }, [
+        el('span', { class: 'ellipsis', text: label }),
+        el('span', { class: 'hint ellipsis', text: model.providerName || '' }),
+        button,
       ]);
+    })),
+  ]) : null;
 
-  const remoteNote = remoteScopedModels.length
-    ? el('div', { class: 'wb-remote-bar' }, [
-        icon('plug', 13),
-        el('span', { text: `另有 ${remoteScopedModels.length} 个对等同步远端模型已分配给 ${clientName}` }),
-        el('button', {
-          class: 'btn btn-xs btn-ghost right',
-          type: 'button',
-          on: { click: () => ctx.navigate('models') },
-        }, [el('span', { text: '在模型页管理' })]),
-      ])
-    : null;
+  return [defaultBar, remotePool];
+}
 
-  const poolTray = unassignedProviders.length
-    ? el('div', { class: 'wb-pool-tray' }, [
-        el('span', { class: 'wb-pool-label', text: `接入其他已有提供商（${unassignedProviders.length}）` }),
-        el('div', { class: 'wb-pool-chips' }, unassignedProviders.map((provider) =>
-          clientButton(
-            ctx,
-            `${provider.name || provider.id} (${(provider.models || []).length})`,
-            () => toggleProviderForClient(provider, true),
-            {
-              icon: 'plus',
-              iconSize: 11,
-              size: 'btn-xs',
-              className: 'wb-pool-btn',
-              title: `将「${provider.name}」接入 ${clientName}`,
-            },
-          ),
-        )),
-      ])
-    : null;
+const openModelAssignments = new Set();
 
-  return clientPanel(
-    ctx,
-    '专属提供商与模型',
-    [defaultBar, providerSection, remoteNote, poolTray].filter(Boolean),
-    {
-      tone: target,
-      className: 'client-workbench-card',
-      description: `${assignedProviders.length} 个提供商 · ${scopedEnabledModels.length} 个可用模型`,
-      trailing: el('div', { class: 'wb-head-actions' }, [
-        el('button', {
-          class: 'btn btn-sm btn-ghost',
-          type: 'button',
-          on: { click: () => ctx.navigate('providers') },
-        }, [el('span', { text: '全局提供商池' })]),
-        el('button', {
-          class: 'btn btn-sm btn-primary',
-          type: 'button',
-          on: { click: () => ctx.openProviderForm(null, { defaultClients: [target] }) },
-        }, [icon('plus', 13), el('span', { text: '新增专属提供商' })]),
-      ]),
-    },
-  );
+export function providerModelAssignments(ctx, provider, target) {
+  const { el } = ctx;
+  const models = provider.models || [];
+  if (!models.length) return el('div', { class: 'hint', text: '还没有模型：编辑提供商后可手动添加或从 /models 拉取' });
+  const clientName = CLIENT_NAMES[target];
+  const key = `${target}:${provider.id}`;
+  const details = el('details', {
+    class: 'client-preview provider-model-assignments',
+    attrs: { open: openModelAssignments.has(key) ? '' : null },
+    on: { toggle: (event) => {
+      if (event.currentTarget.open) openModelAssignments.add(key);
+      else openModelAssignments.delete(key);
+    } },
+  }, [
+    el('summary', { text: `分配模型（${models.length}）` }),
+    el('div', { class: 'model-mini' }, models.map((model) => {
+      const current = effectiveProviderModelClients(provider, model);
+      const enabled = provider.enabled !== false && model.enabled !== false && current.includes(target);
+      const label = model.label || model.id;
+      const button = el('button', {
+        class: `wb-model-pill${enabled ? ' is-on' : ' is-off'}`,
+        type: 'button',
+        title: enabled ? `从 ${clientName} 移出` : `为 ${clientName} 启用`,
+        attrs: { 'aria-pressed': String(enabled), 'aria-label': `${clientName} 模型 ${label}` },
+        on: { click: async () => {
+          if (button.disabled) return;
+          button.disabled = true;
+          try {
+            const clients = enabled ? current.filter((id) => id !== target) : normalizeClientList([...current, target], false);
+            const res = await ctx.api.setModelClients({
+              providerId: provider.id, modelId: model.id, clients, ensureEnabled: !enabled,
+            });
+            applyPartitionResult(ctx, res, target === 'codex');
+          } catch (error) {
+            ctx.toastError(error, '更新模型分配失败');
+          } finally {
+            button.disabled = false;
+          }
+        } },
+      }, [el('span', { class: 'wb-model-pill-dot', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'wb-model-pill-text ellipsis', text: label })]);
+      return button;
+    })),
+  ]);
+  return details;
 }
 
 export function clientPathBar(ctx, label, filePath, actions = []) {

@@ -61,9 +61,9 @@ test('the sidebar groups all client views under a single entry', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/index.html'), 'utf8');
   const nav = html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/)[0];
   assert.equal([...nav.matchAll(/data-view="clients"/g)].length, 1);
-  assert.doesNotMatch(nav, /data-view="(?:codex|antigravity|orca)"/);
+  assert.doesNotMatch(nav, /data-view="(?:providers|models|codex|antigravity|orca)"/);
   const routes = [...nav.matchAll(/data-view="([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(routes[routes.indexOf('models') + 1], 'clients');
+  assert.equal(routes[routes.indexOf('home') + 1], 'clients');
 });
 
 test('client paths enforce independent switches, authentication and enabled models; final logs preserve client labels', async (t) => {

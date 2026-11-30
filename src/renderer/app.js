@@ -5,8 +5,8 @@
 //   2. 代码中唯一的 innerHTML 用法是 ICONS 表里的静态图标字面量（见 icon()）。
 //   3. 没有远程资源：无 fetch、无外部字体、无 CDN（CSP 也是 default-src 'none'）。
 
-import { renderProviders, openProviderForm, closeProviderForm, installProviderDropGuard } from './views/providers.js';
-import { dragRowOffsets, dragTargetIndex, renderModels, reorderModelKeys } from './views/models.js';
+import { openProviderForm, closeProviderForm, installProviderDropGuard } from './views/providers.js';
+import { dragRowOffsets, dragTargetIndex, reorderModelKeys } from './views/models.js';
 import { renderUsage, usageRows } from './views/usage.js';
 import { openPeerSettings, renderSettings } from './views/settings.js';
 import { renderHome } from './views/home.js';
@@ -849,11 +849,12 @@ const RELOAD_PLAN = {
     [loadProviders, '提供商列表'],
     [loadModels, '模型列表'], // 模型由提供商派生，改完提供商要一起刷新
     [loadStatus, '全局状态'],
+    [loadInject, '注入状态'],
   ],
   models: [
     [loadModels, '模型列表'],
     // 删除/启停模型会改掉提供商内部的模型数组，反过来也要刷新提供商快照；
-    // 否则切到提供商页仍显示已删除的模型，编辑表单还会把它重新写回去。
+    // 否则提供商卡片仍显示已删除的模型，编辑表单还会把它重新写回去。
     [loadProviders, '提供商列表'],
     [loadInject, '注入状态'],
     [loadGateway, '网关状态'],
@@ -953,18 +954,6 @@ const VIEW_META = {
     render: renderHome,
     // 使用量由后台加载：历史记录可能有上万条，不能挡住首屏。
     needs: ['providers', 'status', 'gateway', 'inject', 'models', 'peer'],
-  },
-  providers: {
-    title: '提供商',
-    sub: '统一管理供各客户端使用的模型接口与凭据',
-    render: renderProviders,
-    needs: ['providers', 'status'],
-  },
-  models: {
-    title: '模型',
-    sub: '管理共享模型清单与目标客户端',
-    render: renderModels,
-    needs: ['models', 'inject', 'gateway'],
   },
   usage: {
     title: '使用量',
@@ -1079,13 +1068,9 @@ function renderChrome() {
     dom.nav.style.setProperty('--nav-indicator-y', `${activeNav.offsetTop}px`);
     dom.nav.style.setProperty('--nav-indicator-h', `${activeNav.offsetHeight}px`);
   }
-  const providerBadge = dom.nav.querySelector('[data-badge="providers"]');
-  const modelBadge = dom.nav.querySelector('[data-badge="models"]');
   const gatewayBadge = dom.nav.querySelector('[data-badge="gateway"]');
   const updateBadge = dom.nav.querySelector('[data-badge="update"]');
   const pluginsBadge = dom.nav.querySelector('[data-badge="plugins"]');
-  setAnimatedText(providerBadge, s ? String(s.providers) : '–');
-  setAnimatedText(modelBadge, s ? String(s.models) : '–');
   setAnimatedText(pluginsBadge, String(state.plugins.filter((plugin) => plugin.installed).length));
   const homeSignal = dom.nav.querySelector('[data-signal="home"]');
   if (homeSignal) {
@@ -2338,7 +2323,6 @@ async function boot() {
 
   // 模型、设置和历史日志不再挡住首屏；加载完成后只刷新真正受影响的区域。
   void Promise.all([
-    ensureLoaded('models'),
     ensureLoaded('settings'),
     tryLoad(loadUpdate, '更新状态'),
     tryLoad(loadLogs, '历史日志'),

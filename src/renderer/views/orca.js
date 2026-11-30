@@ -1,4 +1,6 @@
-import { clientButton, clientPanel, clientOverview, clientWorkbenchPanel, clientConfirm, clientPathBar, modelHasClient } from './client-ui.js';
+import { renderProviders } from './providers.js';
+import { renderModels } from './models.js';
+import { clientButton, clientPanel, clientOverview, clientConfirm, clientPathBar, modelHasClient } from './client-ui.js';
 
 export async function openOrca(ctx) {
   const status = await ctx.api.openOrca();
@@ -78,10 +80,8 @@ export function renderOrca(root, ctx, actions) {
         ]),
       ])]),
     ], { description: '可执行文件与默认 Agent' }),
-    clientWorkbenchPanel(ctx, {
-      target: 'orca',
-      defaultModelSlug: config.defaultModel || '',
-    }),
+    renderProviders(ctx, 'orca'),
+    renderModels(ctx, 'orca', config.defaultModel || ''),
     clientPanel(ctx, '工作树与会话', [
       el('div', { class: 'client-toolbar' }, [clientButton(ctx, '创建子 Worktree', childModal, { icon: 'plus', tone: 'btn-accent', disabled: !usableParents.length || !agents.length }),
         el('span', { class: 'hint', text: `${(data.repos || []).length} 个仓库 · ${trees.length} 个工作树` })]),
