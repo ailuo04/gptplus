@@ -61,10 +61,15 @@ function createAntigravityCli({ gateway, env = process.env, run = exec, resolve 
     }
     return { installed: true, executable, version, running, pid: running ? launched.pid : null, gatewayMode: running && launched.gatewayMode };
   }
-  async function launch({ cwd, gatewayMode }) {
+  async function launch({ cwd, gatewayMode, autoCompactThreshold }) {
     const executable = resolve(env);
     if (!executable) throw new Error('未找到 agy.exe；请先安装 Antigravity CLI');
     const child = gatewayMode ? gatewayEnvironment(gateway, env) : cleanEnvironment(env);
+    if (gatewayMode) {
+      const name = 'AGY_CLI_AUTO_COMPACT_OVERRIDE';
+      for (const key of Object.keys(child)) if (key.toUpperCase() === name) delete child[key];
+      if (autoCompactThreshold) child[name] = autoCompactThreshold;
+    }
     try {
       const { stdout } = await run(powershell(env), ['-NoProfile', '-NonInteractive', '-Command',
         '(Start-Process -FilePath $env:GPTPLUS_AGY_EXE -WorkingDirectory (Get-Location).Path -PassThru -WindowStyle Normal -ErrorAction Stop).Id'],

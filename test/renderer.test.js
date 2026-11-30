@@ -4853,3 +4853,39 @@ test('三个客户端直接管理各自的提供商，接入未分配提供商�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Antigravity 本机设置可保存或清空自动压缩阈值', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, agy] = await Promise.all([load('app.js'), load('views/antigravity.js')]);
+    installFakeDom();
+    const ctx = makeCtx(app, fixtureState({ view: 'antigravity' }));
+    ctx.state.status.antigravity = { enabled: false, autoCompactThreshold: '120K' };
+    const saved = [];
+    ctx.api.setAgyAutoCompact = async (value) => {
+      saved.push(value);
+      return { ...ctx.state.status, antigravity: { enabled: false, autoCompactThreshold: value.trim() || null } };
+    };
+    const root = new FakeNode('main');
+    const actions = new FakeNode('div');
+    agy.renderAntigravity(root, ctx, actions);
+    const input = byAttr(root.children[1], 'aria-label', '自动压缩阈值')[0];
+    assert.ok(input);
+    assert.equal(input.value, '120K');
+    assert.match(root.children[1].allText(), /下次.*网关模式/);
+    const save = buttonsWithText(root.children[1], '保存阈值')[0];
+    input.value = '80%';
+    await save.listeners.click[0]();
+    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
+    input.value = '';
+    await save.listeners.click[0]();
+    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, null);
+    assert.deepEqual(saved, ['80%', '']);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

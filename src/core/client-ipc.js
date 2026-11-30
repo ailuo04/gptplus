@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const { normalizeAgyAutoCompactThreshold } = require('./store.js');
 
 function registerClientIpc({ handle, ctx, dialog, publish }) {
   const { store, clientConfig, antigravity, orca } = ctx;
@@ -33,10 +34,19 @@ function registerClientIpc({ handle, ctx, dialog, publish }) {
     } finally { restoring = false; }
   });
   handle('gptplus:client:agy-status', () => antigravity.status());
+  handle('gptplus:client:agy-auto-compact', (value) => {
+    const threshold = normalizeAgyAutoCompactThreshold(value);
+    if (typeof value !== 'string' || (value.trim() && !threshold)) {
+      throw new Error('自动压缩阈值请填写正整数 Token、K/M 简写或 1%–100% 的整数百分比，留空使用默认值');
+    }
+    store.update((draft) => { draft.antigravity.autoCompactThreshold = threshold; });
+    return publish();
+  });
   handle('gptplus:client:agy-launch', async () => {
     const cwd = await pick(['openDirectory'], '选择 Antigravity CLI 工作目录');
     if (!cwd) return null;
-    return antigravity.launch({ cwd, gatewayMode: store.get().antigravity.enabled });
+    const { enabled, autoCompactThreshold } = store.get().antigravity;
+    return antigravity.launch({ cwd, gatewayMode: enabled, autoCompactThreshold });
   });
   handle('gptplus:client:workspace-pick', async () => {
     const selected = await pick(['openDirectory'], '选择 Antigravity 工作区');

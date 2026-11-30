@@ -139,6 +139,7 @@ contextBridge.exposeInMainWorld('gptplus', {
   setClientChannel: (patch) => invoke('gptplus:client:channel-set', patch),
   getAgyStatus: () => invoke('gptplus:client:agy-status'),
   launchAgy: () => invoke('gptplus:client:agy-launch'),
+  setAgyAutoCompact: (value) => invoke('gptplus:client:agy-auto-compact', value),
   pickAgyWorkspace: () => invoke('gptplus:client:workspace-pick'),
   getAgyDocument: (patch) => invoke('gptplus:client:agy-doc', patch),
   saveAgyDocument: (patch) => invoke('gptplus:client:agy-save', patch),

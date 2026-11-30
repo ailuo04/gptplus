@@ -68,6 +68,26 @@ function configEditor(ctx, doc, key, options) {
   ]);
 }
 
+function autoCompactSetting(ctx, config) {
+  const { el } = ctx;
+  const input = el('input', {
+    class: 'input mono', type: 'text', value: config.autoCompactThreshold ?? '',
+    attrs: { 'aria-label': '自动压缩阈值', placeholder: '例如 80% 或 120K', spellcheck: 'false' },
+  });
+  return el('div', { class: 'setting' }, [
+    el('div', { class: 'setting-main' }, [
+      el('div', { class: 'setting-title', text: '自动压缩阈值' }),
+      el('div', { class: 'setting-desc', text: '留空使用默认值。下次从 gpt++ 以网关模式启动时生效，可用 /context 查看；不会改变上下文窗口。' }),
+    ]),
+    el('div', { class: 'setting-ctl' }, [input, clientButton(ctx, '保存阈值', async () => {
+      const next = await ctx.api.setAgyAutoCompact(input.value);
+      input.value = next.antigravity.autoCompactThreshold ?? '';
+      ctx.state.status = next;
+      ctx.toast('自动压缩阈值已保存', 'ok');
+    }, { tone: 'btn-accent', icon: 'check' })]),
+  ]);
+}
+
 export function renderAntigravity(root, ctx, actions) {
   const { el, state } = ctx;
   const runtime = state.agyRuntime;
@@ -138,6 +158,7 @@ export function renderAntigravity(root, ctx, actions) {
     }),
     clientPanel(ctx, '本机设置', [
       runtime?.executable ? clientPathBar(ctx, 'AGY.EXE', runtime.executable) : null,
+      autoCompactSetting(ctx, agyConfig),
       settings,
     ], { description: 'settings.json · 保留最近 10 份快照', trailing: modeSwitch }),
     renderProviders(ctx, 'antigravity'),

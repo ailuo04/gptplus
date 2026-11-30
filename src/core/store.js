@@ -89,6 +89,19 @@ function normalizeStartupTarget(raw) {
   return raw === 'both' ? 'both' : DEFAULT_STARTUP_TARGET;
 }
 
+function normalizeAgyAutoCompactThreshold(raw) {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toUpperCase();
+  const match = /^(\d+)(\.\d+)?([KM%]?)$/.exec(value);
+  if (!match) return null;
+  const [, whole, fraction = '', unit] = match;
+  const amount = Number(whole + fraction);
+  if (unit === '%') return !fraction && amount >= 1 && amount <= 100 ? value : null;
+  if (!unit && fraction) return null;
+  const tokens = amount * (unit === 'M' ? 1_000_000 : unit === 'K' ? 1_000 : 1);
+  return tokens >= 1 && tokens <= Number.MAX_SAFE_INTEGER ? value : null;
+}
+
 function normalizeModelLimits(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const contextCandidate = Number(src.contextWindow);
@@ -366,6 +379,7 @@ function normalizeConfig(raw) {
     },
     antigravity: {
       enabled: src.antigravity?.enabled === true,
+      autoCompactThreshold: normalizeAgyAutoCompactThreshold(src.antigravity?.autoCompactThreshold),
       defaultModel:
         typeof src.antigravity?.defaultModel === 'string' && src.antigravity.defaultModel.trim()
           ? src.antigravity.defaultModel.trim()
@@ -902,6 +916,7 @@ module.exports = {
   normalizeProvider,
   normalizeTheme,
   normalizeModelLimits,
+  normalizeAgyAutoCompactThreshold,
   normalizeUpdateSettings,
   normalizeModelOrder,
   normalizeWeixin,

@@ -405,3 +405,48 @@ test('provider scope IPC saves once and rewrites the Codex catalog only when its
   });
   assert.equal(run.status, 0, run.stderr || run.error?.message);
 });
+
+test('Antigravity auto-compact setting persists and only changes the next direct gateway launch', async (t) => {
+  const { createStore } = require('../src/core/store.js');
+  const { registerClientIpc } = require('../src/core/client-ipc.js');
+  const { createAntigravityCli } = require('../src/core/antigravity-cli.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-agy-setting-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const configPath = path.join(root, 'config.json');
+  const store = createStore({ configPath });
+  store.update((config) => { config.antigravity.enabled = true; });
+  const env = { agy_cli_auto_compact_override: '90%' };
+  const launches = [];
+  const antigravity = createAntigravityCli({ env, resolve: () => 'agy.exe',
+    gateway: { getState: () => ({ running: true, url: 'http://127.0.0.1:18120' }), authHeaders: () => ({ Authorization: 'Bearer local-key' }) },
+    run: async (_exe, _args, options) => { launches.push(options.env); return { stdout: '1234' }; } });
+  const endpoints = new Map();
+  registerClientIpc({ handle: (key, fn) => endpoints.set(key, fn), ctx: { store, antigravity },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) }, publish: () => store.get().antigravity });
+  const save = (threshold) => endpoints.get('gptplus:client:agy-auto-compact')(threshold);
+  const launch = () => endpoints.get('gptplus:client:agy-launch')();
+  assert.equal(store.get().antigravity.autoCompactThreshold, null);
+  assert.equal(save(' 60% ').autoCompactThreshold, '60%');
+  assert.equal(createStore({ configPath }).get().antigravity.autoCompactThreshold, '60%');
+  assert.equal(launches.length, 0);
+  for (const bad of ['0%', '101%', '0K', '-1', '0.01', '100K & invalid', 120000, '9007199254740992']) {
+    assert.throws(() => save(bad), /自动压缩阈值/);
+  }
+  assert.equal(store.get().antigravity.autoCompactThreshold, '60%');
+  await launch();
+  assert.equal(launches[0].AGY_CLI_AUTO_COMPACT_OVERRIDE, '60%');
+  assert.equal(launches[0].agy_cli_auto_compact_override, undefined);
+  assert.equal(env.agy_cli_auto_compact_override, '90%');
+  for (const [input, expected] of [['120000', '120000'], [' 120k ', '120K'], ['0.5M', '0.5M']]) {
+    assert.equal(save(input).autoCompactThreshold, expected);
+  }
+  store.update((config) => { config.antigravity.enabled = false; });
+  await launch();
+  assert.equal(launches[1].AGY_LLM_GATEWAY_URL, undefined);
+  assert.equal(launches[1].AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined);
+  assert.equal(launches[1].agy_cli_auto_compact_override, '90%');
+  store.update((config) => { config.antigravity.enabled = true; });
+  assert.equal(save('').autoCompactThreshold, null);
+  await launch();
+  assert.equal(Object.keys(launches[2]).some((key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'), false);
+});
