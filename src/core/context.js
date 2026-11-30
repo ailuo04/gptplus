@@ -282,7 +282,8 @@ async function createContext(opts = {}) {
   }
 
   /** 把当前 store 状态同步到 Codex 配置（注入开关关闭时只保证不残留我们的段） */
-  function syncInjection({ apply = true } = {}) {
+  // 配置事务会在提交后自行报告写入结果，避免回滚前广播成功写入。
+  function syncInjection({ apply = true, reportWrite = true } = {}) {
     const cfg = store.get();
     if (!apply) return { changed: false };
     if (cfg.inject.enabled) {
@@ -291,7 +292,7 @@ async function createContext(opts = {}) {
       const entries = catalog.buildEntries();
       if (entries.length === 0) {
         const err = new Error('没有可注入的模型（所有提供商或模型都被停用了），已保留上一份模型清单');
-        markWrite(false, err.message);
+        if (reportWrite) markWrite(false, err.message);
         log({ level: 'error', msg: err.message });
         throw err;
       }
@@ -311,7 +312,7 @@ async function createContext(opts = {}) {
         port: cfg.gateway.port,
         host: cfg.gateway.host,
       });
-      markWrite(true);
+      if (reportWrite) markWrite(true);
       log({
         level: 'info',
         msg: `已注入模型目录: ${written.count} 个模型 -> ${written.path}（网关 ${cfg.gateway.host || '127.0.0.1'}:${cfg.gateway.port}）`,
@@ -319,7 +320,7 @@ async function createContext(opts = {}) {
       return { changed: res.changed, ...written };
     }
     const res = codex.applyInjection({ enabled: false });
-    markWrite(true);
+    if (reportWrite) markWrite(true);
     return { changed: res.changed };
   }
 

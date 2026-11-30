@@ -4711,3 +4711,60 @@ test('多客户端独立工作台：首页三客户端独立计数、客户端�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('提供商客户端开关即时反馈，连续点按不丢失，保存失败回到最后已保存状态', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, { renderProviders }] = await Promise.all([load('app.js'), load('views/providers.js')]);
+    installFakeDom();
+    const state = fixtureState();
+    const [provider] = state.providers;
+    provider.clients = ['codex'];
+    const ctx = makeCtx(app, state);
+    const root = new FakeNode('main');
+    const render = () => renderProviders(root, ctx, new FakeNode('div'));
+    ctx.renderCurrent = render;
+    const save = ctx.api.setProviderClients;
+    const pending = [];
+    ctx.api.setProviderClients = (request) => new Promise((resolve, reject) => {
+      pending.push({ request, reject, resolve: () => resolve(save(request)) });
+    });
+    const pill = (name) => byAttr(root, 'aria-label', `${provider.name} 适用客户端 ${name}`)[0];
+    const pressed = (name) => pill(name).getAttribute('aria-pressed');
+    render();
+
+    click(pill('Codex'));
+    assert.equal(pressed('Codex'), 'false', '首个 IPC 仍未完成，关闭状态应已显示');
+    assert.match(pill('Codex').className, /\bis-off\b/);
+    click(pill('Antigravity'));
+    click(pill('Orca'));
+    assert.equal(pressed('Antigravity'), 'true');
+    assert.equal(pressed('Orca'), 'true');
+    assert.equal(pill('Orca').disabled, false);
+    render();
+    assert.equal(pressed('Orca'), 'true', '重绘期间不应退回旧状态');
+    assert.deepEqual(pending.map(({ request }) => request.clients), [[]]);
+
+    pending[0].resolve();
+    await flush();
+    assert.deepEqual(pending[1].request.clients, ['antigravity', 'orca']);
+    assert.equal(pressed('Antigravity'), 'true', '先前响应不能覆盖尚未保存的选择');
+    pending[1].reject(new Error('写入失败'));
+    await flush();
+    assert.deepEqual(['Codex', 'Antigravity', 'Orca'].map(pressed), ['false', 'false', 'false']);
+    assert.equal(callsOf(ctx, 'toastError').length, 1);
+
+    click(pill('Orca'));
+    assert.equal(pressed('Orca'), 'true');
+    pending[2].resolve();
+    await flush();
+    assert.deepEqual(state.providers[0].clients, ['orca']);
+    assert.equal(pressed('Orca'), 'true');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

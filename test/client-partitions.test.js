@@ -297,3 +297,111 @@ test('portable provider config export/import preserves provider.clients and mode
   assert.deepEqual(plan.config.providers[0].models[0].clients, ['orca']);
   assert.equal(plan.config.providers[0].models[1].clients, undefined);
 });
+
+test('provider scope IPC saves once and rewrites the Codex catalog only when its models change', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-scope-ipc-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const { createContext } = require('./src/core/context.js');
+    const { registerIpc } = require('./src/core/ipc.js');
+    (async () => {
+      const ctx = await createContext({ clientHome: process.env.CODEX_HOME });
+      try {
+        for (const [id, name] of [['p_shared', 'Shared'], ['p_fallback', 'Fallback']]) {
+          ctx.store.upsertProvider({ id, name, baseUrl: 'https://example.invalid', models: [{ id: 'm' }] });
+        }
+        ctx.store.update((cfg) => {
+          cfg.inject.enabled = true;
+          cfg.inject.defaultModel = 'Shared__m';
+          cfg.antigravity.defaultModel = 'Shared__m';
+          cfg.orca.defaultModel = 'Shared__m';
+        });
+        ctx.syncInjection();
+        const handlers = new Map();
+        registerIpc({ ipcMain: { handle: (key, fn) => handlers.set(key, fn) }, ctx });
+        const setClients = (clients, providerId = 'p_shared') =>
+          handlers.get('gptplus:provider:clients:set')({}, { providerId, clients });
+        const { CONFIG_PATH, CATALOG_PATH } = ctx.paths;
+        const rename = fs.renameSync;
+        let writes = [];
+        let blockedFile = null;
+        fs.renameSync = (from, to) => {
+          writes.push(to);
+          if (to === blockedFile) {
+            blockedFile = null;
+            throw new Error('file is locked');
+          }
+          return rename(from, to);
+        };
+        try {
+          let result = await setClients(['codex', 'orca']);
+          assert.deepEqual(writes, [CONFIG_PATH], 'Antigravity: one write, no Codex rewrite');
+          assert.equal(result.status.antigravity.defaultModel, null);
+          assert.equal(result.status.orca.defaultModel, 'Shared__m');
+          assert.deepEqual(result.models.find((m) => m.slug === 'Shared__m').assignedClients, ['codex', 'orca']);
+          writes = [];
+          result = await setClients(['codex']);
+          assert.deepEqual(writes, [CONFIG_PATH], 'Orca: one write, no Codex rewrite');
+          assert.equal(result.status.orca.defaultModel, null);
+
+          const diskBefore = fs.readFileSync(CONFIG_PATH);
+          const catalogBefore = fs.readFileSync(CATALOG_PATH);
+          const writeBefore = ctx.status().codex.lastWrite;
+          for (const file of [CATALOG_PATH, CONFIG_PATH]) {
+            blockedFile = file;
+            await assert.rejects(setClients([]), /file is locked/);
+            assert.deepEqual(fs.readFileSync(CONFIG_PATH), diskBefore);
+            assert.deepEqual(fs.readFileSync(CATALOG_PATH), catalogBefore);
+            assert.deepEqual(ctx.store.getProvider('p_shared').clients, ['codex']);
+            assert.deepEqual(ctx.status().codex.lastWrite, writeBefore, 'a rollback must not announce a new Codex write');
+          }
+
+          writes = [];
+          result = await setClients([]);
+          assert.equal(writes.filter((file) => file === CONFIG_PATH).length, 1);
+          assert.equal(writes.filter((file) => file === CATALOG_PATH).length, 1);
+          assert.equal(result.status.inject.defaultModel, 'Fallback__m');
+          assert.deepEqual(JSON.parse(fs.readFileSync(CATALOG_PATH)).models.map((m) => m.slug), ['Fallback__m']);
+
+          ctx.store.upsertProvider({ id: 'p_idle', name: 'Idle', baseUrl: 'https://example.invalid',
+            clients: ['orca'], models: [{ id: 'm', enabled: false }] });
+          writes = [];
+          await setClients(['codex', 'orca'], 'p_idle');
+          assert.deepEqual(writes, [CONFIG_PATH], 'assigning a disabled model must not rewrite the Codex catalog');
+
+          writes = [];
+          const setModelClients = handlers.get('gptplus:model:clients:set');
+          result = await setModelClients({}, { providerId: 'p_idle', modelId: 'm', clients: ['orca'], ensureEnabled: true });
+          assert.deepEqual(writes, [CONFIG_PATH], 'enabling a model for Orca only must not rewrite the Codex catalog');
+          assert.deepEqual(result.models.find((m) => m.slug === 'Idle__m').assignedClients, ['orca']);
+
+          ctx.store.update((cfg) => {
+            cfg.remoteSync.sources.push({ id: 'test-peer', name: 'Peer', clients: ['orca'],
+              models: [{ providerId: 'peer-provider', modelId: 'peer-model', enabled: true, clients: ['orca'] }] });
+          });
+          const peerProvider = ctx.models().find((m) => m.remote).providerId;
+          writes = [];
+          result = await setClients(['antigravity', 'orca'], peerProvider);
+          assert.deepEqual(writes, [CONFIG_PATH], 'remote provider scopes must also save once');
+          assert.deepEqual(result.models.find((m) => m.remote).assignedClients, ['antigravity', 'orca']);
+
+          result = await setClients([], 'p_fallback');
+          assert.equal(result.status.inject.enabled, false, 'the last Codex model still disables injection');
+        } finally {
+          fs.renameSync = rename;
+        }
+      } finally {
+        ctx.taskMonitor.stop();
+        ctx.remoteSync.stop();
+        ctx.balanceRuntime.stop();
+      }
+    })().catch((err) => { console.error(err); process.exitCode = 1; });
+  `], {
+    cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, GPTPLUS_HOME: path.join(root, 'app'), CODEX_HOME: path.join(root, 'codex') },
+  });
+  assert.equal(run.status, 0, run.stderr || run.error?.message);
+});

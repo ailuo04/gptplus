@@ -13,7 +13,7 @@ const viewState = {
   probe: {},
   revealed: {},
   toggling: {},
-  scoping: {},
+  scoping: new Map(),
   selected: {},
   clientFilter: 'all',
 };
@@ -413,28 +413,21 @@ function providerCard(ctx, p) {
   ]);
 
   // 适用客户端分区开关（独立绑定到不同客户端）
-  const assignedClients = normalizeClientList(p.clients, true);
+  const assignedClients = viewState.scoping.get(p.id)?.clients ?? normalizeClientList(p.clients, true);
   const clientScopeRow = el('div', { class: 'pcard-clients' }, [
     el('span', { class: 'pcard-clients-label', text: '适用客户端' }),
     el('div', { class: 'pcard-clients-pills', attrs: { role: 'group', 'aria-label': `${p.name || '提供商'} 适用客户端` } },
       CLIENT_ORDER.map((clientId) => {
-        const active = assignedClients.includes(clientId);
-        return el('button', {
-          class: `client-scope-pill client-${clientId}${active ? ' is-on' : ' is-off'}`,
+        const pill = el('button', {
           type: 'button',
-          disabled: viewState.scoping[p.id] ? true : null,
-          title: active
-            ? `已分配给 ${CLIENT_NAMES[clientId]} · 点击从该客户端移出`
-            : `未分配给 ${CLIENT_NAMES[clientId]} · 点击接入该客户端`,
-          attrs: {
-            'aria-pressed': active ? 'true' : 'false',
-            'aria-label': `${p.name || '提供商'} 适用客户端 ${CLIENT_NAMES[clientId]}`,
-          },
-          on: { click: () => void toggleProviderClientScope(ctx, p, clientId) },
+          attrs: { 'aria-label': `${p.name || '提供商'} 适用客户端 ${CLIENT_NAMES[clientId]}` },
+          on: { click: (event) => void toggleProviderClientScope(ctx, p, clientId, event.currentTarget) },
         }, [
           el('span', { class: 'client-scope-dot', attrs: { 'aria-hidden': 'true' } }),
           el('span', { text: CLIENT_NAMES[clientId] }),
         ]);
+        paintProviderClientPill(pill, clientId, assignedClients.includes(clientId));
+        return pill;
       })),
   ]);
 
@@ -1076,34 +1069,43 @@ function probeResult(ctx, p, probe) {
   ]);
 }
 
-async function toggleProviderClientScope(ctx, p, clientId) {
-  if (viewState.scoping[p.id]) return;
-  const current = normalizeClientList(p.clients, true);
+function paintProviderClientPill(pill, clientId, active) {
+  pill.className = `client-scope-pill client-${clientId} ${active ? 'is-on' : 'is-off'}`;
+  pill.setAttribute('aria-pressed', String(active));
+  pill.title = active
+    ? `已分配给 ${CLIENT_NAMES[clientId]} · 点击从该客户端移出`
+    : `未分配给 ${CLIENT_NAMES[clientId]} · 点击接入该客户端`;
+}
+
+async function toggleProviderClientScope(ctx, p, clientId, pill) {
+  const pending = viewState.scoping.get(p.id);
+  const current = pending?.clients ?? normalizeClientList(p.clients, true);
   const active = current.includes(clientId);
-  const next = active
-    ? current.filter((id) => id !== clientId)
-    : normalizeClientList([...current, clientId], false);
-  viewState.scoping[p.id] = true;
+  const clients = active ? current.filter((id) => id !== clientId) : [...current, clientId];
+  paintProviderClientPill(pill, clientId, !active);
+  if (pending) {
+    pending.clients = clients;
+    return;
+  }
+  const scope = { clients };
+  viewState.scoping.set(p.id, scope);
   try {
-    const res = await ctx.api.setProviderClients({ providerId: p.id, clients: next });
-    if (res && typeof res === 'object') {
-      if (Array.isArray(res.providers)) ctx.state.providers = res.providers;
-      if (Array.isArray(res.models)) ctx.state.models = res.models;
-      if (res.status && typeof res.status === 'object') ctx.state.status = res.status;
+    // 同一提供商串行保存，合并等待期间的点按。已返回的快照不能盖掉待保存的选择。
+    for (;;) {
+      const saving = scope.clients;
+      const res = await ctx.api.setProviderClients({ providerId: p.id, clients: saving });
+      if (Array.isArray(res?.providers)) ctx.state.providers = res.providers;
+      if (Array.isArray(res?.models)) ctx.state.models = res.models;
+      if (res?.status && typeof res.status === 'object') ctx.state.status = res.status;
+      if (saving.length === scope.clients.length && saving.every((id) => scope.clients.includes(id))) break;
     }
-    if (clientId === 'codex') markRelaunchIfInjected(ctx);
-    ctx.toast(
-      active
-        ? `已将「${p.name}」移出 ${CLIENT_NAMES[clientId]}`
-        : `已将「${p.name}」接入 ${CLIENT_NAMES[clientId]}`,
-      'ok',
-    );
-    ctx.renderChrome?.();
-    ctx.renderCurrent(true, { preserveScrollTop: true });
+    ctx.toast(`已更新「${p.name}」的适用客户端`, 'ok');
   } catch (err) {
     ctx.toastError(err, '更新适用客户端失败');
   } finally {
-    viewState.scoping[p.id] = false;
+    viewState.scoping.delete(p.id);
+    ctx.renderChrome?.();
+    ctx.renderCurrent(true, { preserveScrollTop: true });
   }
 }
 

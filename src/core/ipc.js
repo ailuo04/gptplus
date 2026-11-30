@@ -20,6 +20,7 @@ const {
   hashPeerToken,
   normalizePeerBaseUrl,
   randomPeerId,
+  remoteProviderId,
   createRemoteProviders,
   MIN_SYNC_INTERVAL_MINUTES,
   MAX_SYNC_INTERVAL_MINUTES,
@@ -1051,143 +1052,128 @@ function registerIpc(deps) {
     model && model.enabled !== false && (!Array.isArray(model.assignedClients) || model.assignedClients.includes('codex')),
   );
 
-  function pruneStaleClientDefaults() {
-    if (typeof ctx.models !== 'function') return;
-    const all = ctx.models();
-    const validFor = (clientId, slug) => Boolean(
-      slug && all.some((m) => m.slug === slug && m.enabled !== false
-        && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(clientId))),
-    );
-    store.update((draft) => {
-      if (draft.inject.defaultModel && !validFor('codex', draft.inject.defaultModel)) {
-        const fallback = all.find(isCodexEnabledModel);
-        draft.inject.defaultModel = fallback ? fallback.slug : null;
+  function saveClientScopeChange(next, { codexScopeMayChange = true } = {}) {
+    const previousCodex = next.inject.enabled && codexScopeMayChange
+      ? ctx.models().filter(isCodexEnabledModel)
+      : null;
+    let models;
+    let disabledInjection = false;
+    let syncingInjection = false;
+    try {
+      store.transaction(next, () => {
+        models = ctx.models();
+        const codexModels = models.filter(isCodexEnabledModel);
+        const validFor = (client, slug) => models.some((m) => m.slug === slug && m.enabled !== false
+          && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(client)));
+        const codexDefault = next.inject.defaultModel;
+        const nextCodexDefault = codexDefault && !validFor('codex', codexDefault)
+          ? codexModels[0]?.slug ?? null
+          : codexDefault;
+        const clearAntigravity = next.antigravity.defaultModel && !validFor('antigravity', next.antigravity.defaultModel);
+        const clearOrca = next.orca.defaultModel && !validFor('orca', next.orca.defaultModel);
+        disabledInjection = next.inject.enabled && codexModels.length === 0;
+        if (disabledInjection || nextCodexDefault !== codexDefault || clearAntigravity || clearOrca) {
+          store.update((draft) => {
+            draft.inject.defaultModel = nextCodexDefault;
+            if (clearAntigravity) draft.antigravity.defaultModel = null;
+            if (clearOrca) draft.orca.defaultModel = null;
+            if (disabledInjection) {
+              draft.inject.enabled = false;
+              draft.inject.catalogPath = null;
+              draft.inject.defaultModel = null;
+            }
+          });
+        }
+        const codexModelsChanged = previousCodex && (previousCodex.length !== codexModels.length
+          || previousCodex.some((model, index) => model.orderKey !== codexModels[index]?.orderKey));
+        if (disabledInjection) {
+          syncingInjection = true;
+          ctx.codex?.applyInjection?.({ enabled: false });
+          models = ctx.models();
+        } else if (next.inject.enabled && (codexModelsChanged || nextCodexDefault !== codexDefault)) {
+          syncingInjection = true;
+          ctx.syncInjection({ apply: true, reportWrite: false });
+        }
+      });
+    } catch (err) {
+      if (syncingInjection) {
+        try { ctx.syncInjection({ apply: true, reportWrite: false }); }
+        catch (restoreErr) {
+          ctx.markWrite?.(false, restoreErr.message);
+          ctx.log({ level: 'error', msg: '客户端分配已回滚，但 Codex 注入状态恢复失败: ' + restoreErr.message });
+        }
       }
-      if (draft.antigravity?.defaultModel && !validFor('antigravity', draft.antigravity.defaultModel)) {
-        draft.antigravity.defaultModel = null;
-      }
-      if (draft.orca?.defaultModel && !validFor('orca', draft.orca.defaultModel)) {
-        draft.orca.defaultModel = null;
-      }
-    });
-  }
-
-  function syncAfterClientScopeChange(before) {
-    pruneStaleClientDefaults();
-    const cfg = store.get();
-    if (cfg.inject.enabled) {
-      if (typeof ctx.models === 'function' && !ctx.models().some(isCodexEnabledModel)) {
-        store.update((draft) => {
-          draft.inject.enabled = false;
-          draft.inject.catalogPath = null;
-          draft.inject.defaultModel = null;
-        });
-        ctx.codex?.applyInjection?.({ enabled: false });
-        ctx.markWrite?.(true);
-        ctx.log({ level: 'warn', msg: 'Codex 通道已无启用模型，已还原 ChatGPT 官方模型' });
-        return publish();
-      }
-      ctx.syncInjection({ apply: true });
+      throw err;
     }
-    return publish();
+    if (syncingInjection) ctx.markWrite?.(true);
+    if (disabledInjection) {
+      ctx.log({ level: 'warn', msg: 'Codex 通道已无启用模型，已还原 ChatGPT 官方模型' });
+    }
+    return { providers: store.providers().map(withDerived), models, status: publish() };
   }
 
   handle('gptplus:provider:clients:set', ({ providerId, clients } = {}) => {
     if (!Array.isArray(clients)) throw new Error('clients 必须是数组');
     const nextClients = normalizeClientIds(clients, []);
-    const before = store.get();
-    const remoteProvider = createRemoteProviders(before, { includeHidden: true }).find((item) => item.id === providerId);
-    let targetName = '';
-    try {
-      store.update((draft) => {
-        if (remoteProvider) {
-          const source = (draft.remoteSync?.sources || []).find((item) => item.id === remoteProvider.sourceId);
-          if (!source) throw new Error('远端来源不存在');
-          const prevClients = normalizeClientIds(source.clients);
-          const added = nextClients.filter((id) => !prevClients.includes(id));
-          source.clients = nextClients;
-          for (const m of source.models || []) {
-            if (Array.isArray(m.clients)) {
-              m.clients = normalizeClientIds([...m.clients.filter((id) => nextClients.includes(id)), ...added], []);
-            }
-          }
-          targetName = source.name || providerId;
-          return;
-        }
-        const provider = (draft.providers || []).find((item) => item.id === providerId);
-        if (!provider) throw new Error('提供商不存在');
-        const prevClients = normalizeClientIds(provider.clients);
-        const added = nextClients.filter((id) => !prevClients.includes(id));
-        provider.clients = nextClients;
-        for (const m of provider.models || []) {
-          if (Array.isArray(m.clients)) {
-            m.clients = normalizeClientIds([...m.clients.filter((id) => nextClients.includes(id)), ...added], []);
-          }
-        }
-        targetName = provider.name || providerId;
-      });
-      const status = syncAfterClientScopeChange(before);
-      ctx.log({ level: 'info', msg: `已更新提供商「${targetName}」生效客户端: ${nextClients.join(', ') || '无'}` });
-      return { providers: store.providers().map(withDerived), models: ctx.models(), status };
-    } catch (err) {
-      store.save(before);
-      if (before.inject.enabled) {
-        try { ctx.syncInjection({ apply: true }); } catch { /* ignore */ }
+    const next = store.get();
+    const target = next.remoteSync.sources.find((source) => remoteProviderId(source.id) === providerId)
+      || next.providers.find((item) => item.id === providerId);
+    if (!target) throw new Error('提供商不存在');
+    const prevClients = normalizeClientIds(target.clients);
+    const added = nextClients.filter((id) => !prevClients.includes(id));
+    target.clients = nextClients;
+    for (const model of target.models || []) {
+      if (Array.isArray(model.clients)) {
+        model.clients = normalizeClientIds([...model.clients.filter((id) => nextClients.includes(id)), ...added], []);
       }
-      throw err;
     }
+    const result = saveClientScopeChange(next, {
+      codexScopeMayChange: prevClients.includes('codex') !== nextClients.includes('codex'),
+    });
+    ctx.log({ level: 'info', msg: `已更新提供商「${target.name || providerId}」生效客户端: ${nextClients.join(', ') || '无'}` });
+    return result;
   });
 
   handle('gptplus:model:clients:set', ({ providerId, modelId, clients, ensureEnabled } = {}) => {
     if (!Array.isArray(clients)) throw new Error('clients 必须是数组');
     const nextClients = normalizeClientIds(clients, []);
-    const before = store.get();
-    const remoteProvider = createRemoteProviders(before, { includeHidden: true }).find((item) => item.id === providerId);
-    try {
-      store.update((draft) => {
-        if (remoteProvider) {
-          const found = findRemoteModel(providerId, modelId, draft);
-          if (found.stored.hidden) throw new Error('远端模型不存在或已删除');
-          const pClients = normalizeClientIds(found.source.clients);
-          const added = nextClients.filter((id) => !pClients.includes(id));
-          if (added.length) {
-            for (const sib of found.source.models || []) {
-              if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
-            }
-            found.source.clients = normalizeClientIds([...pClients, ...added], []);
-          }
-          found.stored.clients = nextClients;
-          if (ensureEnabled === true && nextClients.length > 0) found.stored.enabled = true;
-          return;
+    const next = store.get();
+    const remoteProvider = createRemoteProviders(next, { includeHidden: true }).find((item) => item.id === providerId);
+    if (remoteProvider) {
+      const found = findRemoteModel(providerId, modelId, next);
+      if (found.stored.hidden) throw new Error('远端模型不存在或已删除');
+      const pClients = normalizeClientIds(found.source.clients);
+      const added = nextClients.filter((id) => !pClients.includes(id));
+      if (added.length) {
+        for (const sib of found.source.models || []) {
+          if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
         }
-        const provider = (draft.providers || []).find((item) => item.id === providerId);
-        if (!provider) throw new Error('提供商不存在');
-        const model = (provider.models || []).find((item) => item.id === modelId);
-        if (!model) throw new Error('模型不存在');
-        const pClients = normalizeClientIds(provider.clients);
-        const added = nextClients.filter((id) => !pClients.includes(id));
-        if (added.length) {
-          for (const sib of provider.models || []) {
-            if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
-          }
-          provider.clients = normalizeClientIds([...pClients, ...added], []);
-        }
-        model.clients = nextClients;
-        if (ensureEnabled === true && nextClients.length > 0) {
-          model.enabled = true;
-          provider.enabled = true;
-        }
-      });
-      const status = syncAfterClientScopeChange(before);
-      ctx.log({ level: 'info', msg: `已更新模型 ${providerId}__${modelId} 生效客户端: ${nextClients.join(', ') || '无'}`, providerId, model: modelId });
-      return { providers: store.providers().map(withDerived), models: ctx.models(), status };
-    } catch (err) {
-      store.save(before);
-      if (before.inject.enabled) {
-        try { ctx.syncInjection({ apply: true }); } catch { /* ignore */ }
+        found.source.clients = normalizeClientIds([...pClients, ...added], []);
       }
-      throw err;
+      found.stored.clients = nextClients;
+      if (ensureEnabled === true && nextClients.length > 0) found.stored.enabled = true;
+    } else {
+      const provider = (next.providers || []).find((item) => item.id === providerId);
+      if (!provider) throw new Error('提供商不存在');
+      const model = (provider.models || []).find((item) => item.id === modelId);
+      if (!model) throw new Error('模型不存在');
+      const pClients = normalizeClientIds(provider.clients);
+      const added = nextClients.filter((id) => !pClients.includes(id));
+      if (added.length) {
+        for (const sib of provider.models || []) {
+          if (sib.id !== modelId && !Array.isArray(sib.clients)) sib.clients = [...pClients];
+        }
+        provider.clients = normalizeClientIds([...pClients, ...added], []);
+      }
+      model.clients = nextClients;
+      if (ensureEnabled === true && nextClients.length > 0) {
+        model.enabled = true;
+        provider.enabled = true;
+      }
     }
+    const result = saveClientScopeChange(next);
+    ctx.log({ level: 'info', msg: `已更新模型 ${providerId}__${modelId} 生效客户端: ${nextClients.join(', ') || '无'}`, providerId, model: modelId });
+    return result;
   });
 
   handle('gptplus:client:default-model:set', ({ client, model } = {}) => {
