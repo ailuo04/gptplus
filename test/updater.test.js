@@ -133,8 +133,10 @@ test('发现更新后不自动下载，确认一次后静默安装并重新打�
   });
 
   assert.equal(controller.enabled, true);
-  await controller.checkForUpdates();
+  const checking = await controller.checkForUpdates();
+  assert.equal(checking.status, 'checking', '未收到版本事件时不能提前判为最新');
   updater.emit('update-available', { version: '0.1.1' });
+  assert.equal(checking.status, 'checking', '后续事件不能修改已返回的状态快照');
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(downloadCalls, 0);
   assert.equal(controller.getState().status, 'available');
@@ -169,6 +171,50 @@ test('更新摘要读取失败不会阻塞版本提示和下载', async () => {
 
   await controller.downloadUpdate();
   assert.equal(downloadCalls, 1, '摘要不可用时仍允许用户下载更新');
+});
+
+test('手动检查在有无底层事件时都返回 latest 快照，且只广播一次', async () => {
+  for (const emitsEvent of [true, false]) {
+    const updater = createUpdater();
+    updater.checkForUpdates = async () => {
+      if (emitsEvent) updater.emit('update-not-available');
+      return { isUpdateAvailable: false, updateInfo: { version: '0.1.0' } };
+    };
+    const states = [];
+    const controller = setupAutoUpdater({
+      app: { isPackaged: true, getVersion: () => '0.1.0' },
+      autoUpdater: updater,
+      onState: (next) => states.push(next),
+      timers: createTimers(),
+    });
+
+    const next = await controller.checkForUpdates();
+    assert.equal(next.status, 'latest');
+    assert.equal(next.currentVersion, '0.1.0');
+    assert.ok(next.lastCheckedAt > 0);
+    assert.deepEqual(next, controller.getState());
+    assert.deepEqual(states.map((state) => state.status), ['checking', 'latest']);
+  }
+});
+
+test('手动检查发现新版本时返回可克隆的 available 快照', async () => {
+  const updater = createUpdater();
+  updater.checkForUpdates = async () => {
+    const updateInfo = { version: '0.1.1' };
+    updater.emit('update-available', updateInfo);
+    return { isUpdateAvailable: true, updateInfo, downloadPromise: Promise.resolve() };
+  };
+  const controller = setupAutoUpdater({
+    app: { isPackaged: true, getVersion: () => '0.1.0' },
+    autoUpdater: updater,
+    fetchImpl: releaseFetch('## 软件内更新摘要\n- 修复用量状态栏。\n'),
+    timers: createTimers(),
+  });
+
+  const next = await controller.checkForUpdates();
+  assert.equal(next.status, 'available');
+  assert.equal(next.version, '0.1.1');
+  assert.deepEqual(structuredClone(next), next);
 });
 
 test('自动更新启动后延迟 20 秒首次检查，之后按设定间隔检查', async () => {

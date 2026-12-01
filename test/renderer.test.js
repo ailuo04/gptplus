@@ -955,15 +955,8 @@ test('状态广播不重建当前页面，避免修改配置时整页闪烁', ()
   assert.doesNotMatch(cssSrc, /\.note\s*\{[^}]*animation:\s*fade/, '持久状态提示不能每次重绘都重新播放淡入动画');
 });
 
-test('更新状态变化时同步刷新设置页更新卡片', () => {
+test('更新弹窗展示精简摘要清单与完整更新说明入口', () => {
   const appSrc = read(APP);
-  const start = appSrc.indexOf('function handleUpdateState(next)');
-  const end = appSrc.indexOf('\n}\n\n/** 更新确认弹窗', start);
-  assert.ok(start >= 0 && end > start, '应能定位更新状态处理函数');
-  const handler = appSrc.slice(start, end);
-  assert.match(handler, /const changed = Object\.keys\(next\)/, '更新处理应先判断状态是否真的变化');
-  assert.match(handler, /state\.view === 'settings'/, '设置页需要响应更新状态变化');
-  assert.match(handler, /renderCurrent\(false, \{ preserveScrollTop: true \}\)/, '设置页刷新必须保留滚动位置');
   assert.match(appSrc, /current\.highlights\.slice\(0, 4\)/, '更新弹窗最多展示四条摘要');
   assert.match(appSrc, /update-summary-list/, '更新弹窗必须以清单展示本次更新内容');
   assert.match(appSrc, /完整更新说明/, '更新弹窗必须保留完整更新说明入口');
@@ -2740,7 +2733,7 @@ test('开机自启动冲突：ChatGPT 自带启动开启时弹窗让用户二选
   }
 });
 
-test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时恢复', async () => {
+test('侧栏单击立即重启 ChatGPT：撤下红色警示，失败时恢复', async () => {
   const tmp = copyRendererToTemp();
   try {
     installFakeDom();
@@ -2766,7 +2759,8 @@ test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时
     assert.equal(document.documentElement.dataset.ready, '1', '真实启动流程必须完成');
 
     const sidebar = nodes.get('sidebar-actions');
-    const button = () => sidebar.find('sidebar-relaunch')[0];
+    const button = () => sidebar.findTag('button').find((item) => item.dataset.relaunchTarget === 'chatgpt');
+    const orcaButton = () => sidebar.findTag('button').find((item) => item.dataset.relaunchTarget === 'orca');
     const isDanger = () => String(button().className).split(/\s+/).includes('btn-danger');
     const buttonText = () => button().textContent;
     let writeAt = Date.now() - 1000;
@@ -2783,18 +2777,14 @@ test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时
     assert.equal(isDanger(), false);
     await simulateWrite();
     assert.equal(isDanger(), true, '有未生效配置时按钮必须是红色');
-    assert.match(buttonText(), /待生效/);
+    assert.equal(buttonText(), '重启 ChatGPT（待生效）');
 
     click(button());
-    await flush();
-    assert.match(buttonText(), /确认重启/, '第一次点击只进入确认态');
-    assert.deepEqual(calls, [], '第一次点击不应调用重启 API');
-    click(button());
-    await flush();
-    assert.equal(calls.filter((call) => call[0] === 'relaunchChatGpt').length, 1, '确认后必须调用重启 API');
-    assert.equal(isDanger(), false, '确认后应立即撤下红色，而不是等主进程结束进程');
-    assert.match(buttonText(), /正在重启/, '重启期间应显示进行中状态');
-    assert.equal(button().disabled, true, '重启期间按钮必须禁用，避免重复点击');
+    assert.deepEqual(calls, [['relaunchChatGpt']], '单击必须立即调用重启 API');
+    assert.equal(isDanger(), false, '点击后应立即撤下红色，而不是等主进程结束进程');
+    assert.equal(buttonText(), '正在重启 ChatGPT…');
+    assert.equal(button().disabled, true);
+    assert.equal(orcaButton().disabled, true, '重启期间两个按钮都必须禁用');
 
     // 旧写入的状态广播可能比 IPC 回复更晚到达：不能让它把红色又标回来。
     onStatus({
@@ -2814,9 +2804,6 @@ test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时
     // 失败路径：红色警示必须回来，用户才知道配置仍未生效。
     await simulateWrite();
     click(button());
-    await flush();
-    click(button());
-    await flush();
     resolveRelaunch({ ok: false, error: 'ChatGPT 没有退出' });
     await flush();
     assert.equal(appMod.state.relaunchNeeded, true, '重启失败后必须恢复待重启警示');
@@ -2830,7 +2817,7 @@ test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时
   }
 });
 
-test('侧栏可切换 Orca 与已启用客户端，仅在确认后按顺序调用重启 API', async () => {
+test('侧栏平铺两个重启按钮，Orca 校验通道和网关且不影响 ChatGPT 待生效状态', async () => {
   const tmp = copyRendererToTemp();
   try {
     installFakeDom();
@@ -2840,86 +2827,191 @@ test('侧栏可切换 Orca 与已启用客户端，仅在确认后按顺序调�
     const initial = fixtureState();
     const calls = [];
     let onStatus;
-    let finishChatGpt;
+    let finishOrca;
     window.gptplus = {
-      ...makeApi(initial, []),
+      ...makeApi(initial, calls),
       onStatus: (cb) => { onStatus = cb; return () => {}; },
-      relaunchChatGpt: () => {
-        calls.push('relaunchChatGpt');
-        return new Promise((resolve) => { finishChatGpt = resolve; });
-      },
-      restartOrca: async () => {
-        calls.push('restartOrca');
-        return { running: true, gatewayMounted: true };
+      restartOrca: () => {
+        calls.push(['restartOrca']);
+        return new Promise((resolve) => { finishOrca = resolve; });
       },
     };
     const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
     await flush();
     const sidebar = nodes.get('sidebar-actions');
-    const button = () => sidebar.find('sidebar-relaunch')[0];
-    const picker = () => byAttr(sidebar, 'aria-label', '选择重启目标')[0];
-    const option = (target) => byAttr(sidebar, 'role', 'menuitemradio').find((item) => item.dataset.relaunchTarget === target);
-    const menu = () => byAttr(sidebar, 'role', 'menu');
-    const choose = (target) => {
-      click(picker());
-      assert.equal(picker().getAttribute('aria-expanded'), 'true');
-      assert.equal(menu().length, 1);
-      click(option(target));
-      assert.equal(picker().getAttribute('aria-expanded'), 'false');
-      assert.equal(menu().length, 0);
-    };
-    const group = sidebar.find('sidebar-relaunch-group')[0];
-    assert.deepEqual(group.findTag('button'), [button(), picker()]);
-    assert.equal(picker().getAttribute('aria-expanded'), 'false');
-    click(picker());
-    assert.deepEqual(byAttr(sidebar, 'role', 'menuitemradio').map((item) => item.dataset.relaunchTarget), ['chatgpt', 'orca', 'enabled']);
-    assert.equal(option('chatgpt').getAttribute('aria-checked'), 'true');
-    assert.match(option('orca').allText(), /需先开启 Orca 网关通道/);
-    click(picker());
+    const chatgpt = () => sidebar.findTag('button').find((item) => item.dataset.relaunchTarget === 'chatgpt');
+    const orca = () => sidebar.findTag('button').find((item) => item.dataset.relaunchTarget === 'orca');
+    assert.deepEqual(sidebar.children.map((item) => [item.tagName, item.dataset.relaunchTarget]),
+      [['BUTTON', 'chatgpt'], ['BUTTON', 'orca']], '两个入口都是侧栏的直接子节点');
+    assert.equal(byAttr(sidebar, 'aria-haspopup', 'menu').length, 0);
+    assert.equal(byAttr(sidebar, 'role', 'menu').length, 0);
+    assert.equal(orca().textContent, '重启 Orca');
 
-    choose('orca');
-    assert.equal(button().textContent, '重启 Orca');
-    click(button());
-    await flush();
-    assert.equal(button().textContent, '重启 Orca', '未开通道不进入确认态');
+    const toasts = nodes.get('toast-root');
+    click(orca());
     assert.deepEqual(calls, []);
-    assert.match(nodes.get('toast-root').allText(), /开启网关通道后再执行网关重启/);
+    assert.match(toasts.allText(), /开启网关通道后再执行网关重启/);
 
-    onStatus({
+    const enabled = {
       ...initial.status,
       codex: { ...initial.status.codex, lastWrite: { at: Date.now(), ok: true } },
       orca: { ...initial.status.orca, enabled: true },
-    });
-    await flush();
-    click(picker());
-    assert.equal(option('orca').getAttribute('aria-checked'), 'true');
-    click(picker());
-    click(button());
-    assert.equal(button().textContent, '确认重启 Orca？');
+    };
+    onStatus({ ...enabled, gateway: { ...enabled.gateway, running: false } });
+    click(orca());
     assert.deepEqual(calls, []);
-    click(button());
-    await flush();
-    assert.deepEqual(calls, ['restartOrca']);
-    assert.equal(app.state.orcaRuntime.gatewayMounted, true);
-    assert.equal(picker().find('sidebar-relaunch-dot').length, 1, 'Orca 重启不能清除 ChatGPT 待生效提示');
+    assert.match(toasts.allText(), /本地网关未运行，请先在设置中启动本地网关/);
 
-    calls.length = 0;
-    choose('enabled');
-    assert.equal(button().textContent, '重启已启用（待生效）');
-    assert.ok(sidebar.find('btn-danger').includes(button()));
-    click(button());
-    assert.equal(button().textContent, '确认重启全部？');
-    assert.deepEqual(calls, []);
-    click(button());
+    onStatus(enabled);
+    click(orca());
+    assert.deepEqual(calls, [['restartOrca']], '单击必须立即调用 Orca 重启 API');
+    assert.equal(orca().textContent, '正在重启 Orca…');
+    assert.equal(orca().disabled, true);
+    assert.equal(chatgpt().disabled, true);
+    assert.equal(chatgpt().textContent, '重启 ChatGPT（待生效）');
+    assert.ok(sidebar.find('btn-danger').includes(chatgpt()));
+    finishOrca({ running: true, gatewayMounted: true });
     await flush();
-    assert.deepEqual(calls, ['relaunchChatGpt'], '必须等 ChatGPT 完毕，再启动 Orca 步骤');
-    assert.equal(button().disabled, true);
-    assert.equal(picker().disabled, true);
-    finishChatGpt({ ok: true });
+    assert.equal(app.state.orcaRuntime.gatewayMounted, true);
+    assert.equal(app.state.relaunchNeeded, true, 'Orca 重启不能清除 ChatGPT 待生效提示');
+    assert.ok(sidebar.find('btn-danger').includes(chatgpt()));
+    assert.equal(orca().disabled, false);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('状态栏版本可手动检查，事件和 IPC 返回只提示一次且不会回退检查状态', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    installFakeDom();
+    const nodes = new Map([...read(HTML).matchAll(/\bid="([^"]+)"/g)]
+      .map((match) => [match[1], new FakeNode(match[1] === 'build-tag' ? 'button' : 'div')]));
+    document.getElementById = (id) => nodes.get(id) || null;
+    const initial = fixtureState({ update: { enabled: true, status: 'idle', currentVersion: '0.1.0' } });
+    const calls = [];
+    let onUpdate;
+    let finishCheck;
+    window.gptplus = {
+      ...makeApi(initial, calls),
+      onUpdate: (cb) => { onUpdate = cb; return () => {}; },
+      checkForUpdates: () => {
+        calls.push(['checkForUpdates']);
+        return new Promise((resolve) => { finishCheck = resolve; });
+      },
+    };
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
     await flush();
-    assert.deepEqual(calls, ['relaunchChatGpt', 'restartOrca']);
-    assert.equal(button().textContent, '重启全部已启用');
-    assert.equal(button().disabled, false);
+    const tag = nodes.get('build-tag');
+    const toasts = nodes.get('toast-root');
+    assert.equal(tag.textContent, 'v0.1.0');
+    clickNav(nodes.get('sidebar-bottom'), 'settings');
+    await flush();
+    const view = nodes.get('view');
+    view.scrollTop = 80;
+    click(tag);
+    assert.deepEqual(calls, [['checkForUpdates']]);
+    onUpdate({ status: 'checking' });
+    assert.match(tag.className, /is-checking/);
+    assert.match(tag.textContent, /检查中…/);
+    assert.equal(tag.disabled, true);
+    click(tag);
+    assert.equal(calls.length, 1);
+
+    onUpdate({ status: 'latest', isUpdateAvailable: false });
+    finishCheck({ status: 'checking' });
+    await flush();
+    assert.match(tag.className, /is-latest/);
+    assert.match(tag.textContent, /已是最新/);
+    assert.equal(tag.disabled, false);
+    assert.match(view.allText(), /当前已是最新版本/, '版本状态变化应同步到设置页更新卡片');
+    assert.equal(view.scrollTop, 80);
+    const card = view.firstElementChild;
+    onUpdate({ updateInfo: { version: '0.2.0' }, error: '不应被合并' });
+    assert.equal(view.firstElementChild, card, '非状态对象不得导致设置页重建');
+    assert.equal(app.state.update.error, null);
+    assert.equal('isUpdateAvailable' in app.state.update, false, '不得合并 IPC 内部字段');
+    assert.deepEqual(toasts.find('toast-msg').map((node) => node.textContent), ['当前已是最新版本']);
+
+    click(tag);
+    finishCheck({ status: 'latest' });
+    await flush();
+    onUpdate({ status: 'latest' });
+    assert.deepEqual(toasts.find('toast-msg').map((node) => node.textContent), ['当前已是最新版本', '当前已是最新版本']);
+
+    click(tag);
+    finishCheck({ status: 'error', error: '网络不可用' });
+    await flush();
+    assert.match(tag.className, /is-error/);
+    assert.match(tag.textContent, /检查失败/);
+    assert.equal(toasts.find('toast-error').at(-1).textContent, '检查更新失败：网络不可用');
+
+    click(tag);
+    finishCheck({ status: 'disabled', enabled: false });
+    await flush();
+    assert.equal(tag.className, 'build-tag');
+    assert.equal(toasts.find('toast-info').at(-1).textContent, '当前运行模式不支持自动检查更新');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('状态栏直显可用版本，暂不更新后可重新打开确认框并下载', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    installFakeDom();
+    const nodes = new Map([...read(HTML).matchAll(/\bid="([^"]+)"/g)]
+      .map((match) => [match[1], new FakeNode(match[1] === 'build-tag' ? 'button' : 'div')]));
+    document.getElementById = (id) => nodes.get(id) || null;
+    const initial = fixtureState({ update: { enabled: true, status: 'idle', currentVersion: '0.1.0' } });
+    const calls = [];
+    let onUpdate;
+    const available = { status: 'available', version: '0.2.0', highlights: ['更新状态直显'] };
+    window.gptplus = {
+      ...makeApi(initial, calls),
+      onUpdate: (cb) => { onUpdate = cb; return () => {}; },
+      checkForUpdates: async () => {
+        calls.push(['checkForUpdates']);
+        onUpdate(available);
+        return available;
+      },
+      downloadUpdate: async () => {
+        calls.push(['downloadUpdate']);
+        return { status: 'downloading', percent: 25.6 };
+      },
+    };
+    await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    await flush();
+    const tag = nodes.get('build-tag');
+    const modals = nodes.get('modal-root');
+    const activeModals = () => modals.children.filter((node) => !node.classList.contains('is-closing'));
+    click(tag);
+    await flush();
+    assert.match(tag.className, /is-available/);
+    assert.match(tag.textContent, /新 v0\.2\.0/);
+    assert.equal(activeModals().length, 1);
+    assert.equal(modals.children.length, 1, '事件与返回结果不能重复打开弹窗');
+    assert.match(activeModals()[0].allText(), /更新状态直显/);
+    click(buttonsWithText(activeModals()[0], '暂不更新')[0]);
+    assert.equal(activeModals().length, 0);
+
+    click(tag);
+    assert.equal(activeModals().length, 1);
+    assert.deepEqual(calls, [['checkForUpdates']], '已知有新版本应直接显示更新说明而非再次检查');
+    click(buttonsWithText(activeModals()[0], '立即更新')[0]);
+    await flush();
+    assert.deepEqual(calls, [['checkForUpdates'], ['downloadUpdate']]);
+    assert.match(tag.className, /is-downloading/);
+    assert.match(tag.textContent, /下载 26%/);
+    onUpdate({ status: 'downloaded', percent: 100 });
+    assert.match(tag.textContent, /待重启更新/);
+    assert.ok(buttonsWithText(activeModals()[0], '立即安装并重启')[0]);
   } finally {
     delete globalThis.document;
     delete globalThis.window;

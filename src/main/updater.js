@@ -314,7 +314,7 @@ async function cleanupInstalledUpdateCache(options = {}) {
  *   onLog?: (entry: object) => void, onState?: (state: object) => void,
  *   checkIntervalMinutes?: number, initialCheckDelayMs?: number,
  *   installAccessCheck?: () => Promise<object>, timers?: object }} options
- * @returns {{ enabled: boolean, getState: () => object, checkForUpdates: () => Promise<any>,
+ * @returns {{ enabled: boolean, getState: () => object, checkForUpdates: () => Promise<object>,
  *   setCheckIntervalMinutes: (value: number) => object, stopAutomaticChecks: () => void,
  *   downloadUpdate: () => Promise<object> }} 更新控制器
  */
@@ -448,20 +448,25 @@ function setupAutoUpdater(options = {}) {
     log('info', '正在检查 gpt++ 更新');
   });
 
-  autoUpdater.on('update-not-available', () => {
+  const markLatest = () => {
     checking = false;
-    if (rollbackTarget) {
-      const version = rollbackTarget;
-      resetRollbackFeed();
-      publish({ status: 'error', version: null, rollbackTarget: null, error: `无法回退到 v${version}，请确认该版本仍可用` });
-      return;
-    }
     publish({
       status: 'latest', version: null, rollbackTarget: null, releaseDate: null,
       highlights: [], notesStatus: 'idle', releaseNotesUrl: null,
       percent: 0, error: null, lastCheckedAt: Date.now(),
     });
     log('info', '当前已是最新版本');
+  };
+
+  autoUpdater.on('update-not-available', () => {
+    if (rollbackTarget) {
+      checking = false;
+      const version = rollbackTarget;
+      resetRollbackFeed();
+      publish({ status: 'error', version: null, rollbackTarget: null, error: `无法回退到 v${version}，请确认该版本仍可用` });
+      return;
+    }
+    markLatest();
   });
 
   autoUpdater.on('update-available', (info = {}) => {
@@ -560,7 +565,9 @@ function setupAutoUpdater(options = {}) {
     checking = true;
     publish({ status: 'checking', error: null });
     try {
-      return await autoUpdater.checkForUpdates();
+      const result = await autoUpdater.checkForUpdates();
+      if (checking && !rollbackTarget && result?.isUpdateAvailable === false) markLatest();
+      return { ...state };
     } catch (err) {
       checking = false;
       publish({ status: 'error', error: err.message, lastCheckedAt: Date.now() });
