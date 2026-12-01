@@ -2,6 +2,7 @@
 // 组装根：把 core 各模块拼成一个上下文对象，供 main.js / ipc.js 使用。
 // 接口契约见 spec.md 第 8 节。
 const fs = require('node:fs');
+const path = require('node:path');
 const paths = require('./paths.js');
 const { createStore } = require('./store.js');
 const { createCatalog } = require('./catalog.js');
@@ -37,6 +38,7 @@ async function createContext(opts = {}) {
     appVersion = '0.0.0',
     secretStorage = null,
     clientHome = paths.HOME,
+    antigravityUserEnv,
   } = opts;
 
   paths.ensureDirs();
@@ -116,19 +118,25 @@ async function createContext(opts = {}) {
     usageLive,
     imageGeneration,
   });
-  const antigravity = createAntigravityCli({ gateway, clientHome });
+  const antigravity = createAntigravityCli({ gateway, clientHome, getConfig: () => store.get(),
+    stateFilePath: path.join(paths.BACKUP_DIR, 'agy-user-env-state.json'),
+    allowSystemUserEnv: process.type === 'browser' && !!process.versions.electron,
+    userEnv: antigravityUserEnv });
+  const syncAntigravityEnv = antigravity.syncUserEnv;
+  // Also reconcile a pending restore if the app was interrupted while disabling.
+  void syncAntigravityEnv().catch((error) => log({ level: 'warn', msg: 'Antigravity 用户环境同步失败：' + error.message }));
   const orca = createOrcaController({ gateway });
 
-  function models() {
+  function models(clientId = 'codex') {
     const out = [];
     const config = store.get();
-    const providers = [...store.providers(), ...createRemoteProviders(config, { includeHidden: true })];
+    const providers = [...config.providers, ...createRemoteProviders(config, { includeHidden: true })];
     const activeChannels = {
       codex: !!config.inject.enabled,
       antigravity: !!config.antigravity.enabled,
       orca: !!config.orca.enabled,
     };
-    for (const { provider: p, model: m } of orderModels(providers, store.get().modelOrder)) {
+    for (const { provider: p, model: m } of orderModels(providers, config.modelOrders?.[clientId] ?? config.modelOrder)) {
       const modelId = m.id;
       const remote = p.remote === true;
       const providerClients = normalizeClientIds(p.clients);
@@ -166,7 +174,7 @@ async function createContext(opts = {}) {
     const cfg = store.get();
     const gw = gateway.getState();
     const allModels = models();
-    const allProviders = [...cfg.providers, ...createRemoteProviders(cfg)];
+    const allProviders = [...cfg.providers, ...createRemoteProviders(cfg, { includeHidden: true })];
     const countModelsFor = (clientId) =>
       allModels.filter((m) => m.enabled && m.assignedClients.includes(clientId)).length;
     const countProvidersFor = (clientId) =>
@@ -177,6 +185,9 @@ async function createContext(opts = {}) {
       network: { proxyMode: cfg.network.proxyMode },
       providers: cfg.providers.length,
       models: allModels.length,
+      modelOrders: cfg.modelOrders,
+      // 未排序的模型沿用提供商顺序，不受其他客户端的排序影响。
+      modelOrderFallback: orderModels(allProviders).map(({ key }) => key),
       // 真正会被写进模型清单的数量（提供商与模型都启用）；status.models 是总数，
       // 渲染层在还没拉到模型列表时要用这个，不能拿总数当「已注入 N 个模型」。
       modelsEnabled: countModelsFor('codex'),
@@ -336,6 +347,7 @@ async function createContext(opts = {}) {
     codex,
     clientHome,
     antigravity,
+    syncAntigravityEnv,
     orca,
     providerClient,
     network,

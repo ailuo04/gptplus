@@ -179,7 +179,7 @@
   --mono: ui-monospace, "Cascadia Mono", "Consolas", monospace;
 
   --sidebar-w: 192px;
-  --statusbar-h: 36px;
+  --statusbar-h: 38px;
   --drawer-h: min(34vh, 244px);
   --ctl-h: 32px;
 
@@ -2047,92 +2047,180 @@ a:hover { text-decoration: underline; }
 .statusbar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: var(--sp-3);
   height: var(--statusbar-h);
-  padding: 0 var(--sp-3) 0 var(--sp-4);
+  padding: 0 var(--sp-3);
   border-top: 1px solid var(--line-soft);
-  background: linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-shell) 100%);
-  box-shadow: 0 -1px 0 0 rgba(255, 255, 255, 0.02);
+  background: var(--bg-shell);
   font-size: 12px;
   min-width: 0;
 }
-.flow { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
-.flow-node {
+.flow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.flow-clients {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.flow-pill {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--bg-panel);
+  color: var(--fg-dim);
+  font-family: var(--font);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 100%;
-  padding: 4px 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  box-shadow: none;
-  white-space: nowrap;
-  overflow: hidden;
-  transition: transform 150ms var(--ease-out);
+  cursor: pointer;
+  transition: transform 150ms var(--ease-out), opacity 150ms var(--ease-out);
 }
-.flow-node::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 0;
-  background: var(--flow-color, var(--line-strong));
-  opacity: 0.95;
+.flow-pill:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-hover);
+  color: var(--fg);
 }
-.flow-node > .dot {
+.flow-pill:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 1px;
+}
+.flow-pill.is-current {
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.14);
+}
+.flow-pill > .dot,
+.flow-pill > .client-lamp {
   width: 6px;
   height: 6px;
   flex: 0 0 6px;
   box-shadow: none;
   animation: none;
 }
-.flow-node:hover { color: var(--fg); }
-.flow-provider { --flow-color: var(--network-system); --flow-line: var(--network-system-line); }
-.flow-gateway { --flow-color: var(--ok); --flow-line: var(--ok-line); }
-.flow-node .flow-key {
-  font-size: var(--fs-eyebrow);
-  font-weight: 650;
-  letter-spacing: 0.02em;
+.flow-pill .flow-key {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: inherit;
   flex: 0 0 auto;
-  color: var(--fg-faint);
 }
-.flow-node .flow-val,
-.flow-node .flow-summary {
+.flow-pill .flow-dot-sep {
+  color: var(--fg-faint);
+  opacity: 0.65;
+  margin: 0 1px;
+}
+.flow-pill .flow-val,
+.flow-pill .flow-summary {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.flow-node .flow-val { color: var(--fg); font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 11.5px; }
-.flow-node .flow-summary { color: var(--fg-dim); font-size: 11.5px; }
-.flow-node .flow-val.is-dim { color: var(--fg-faint); }
-.flow-node.is-codex {
-  --flow-color: var(--codex);
-  --flow-line: var(--codex-line);
-  border-color: var(--codex-line);
-  background: transparent;
-  box-shadow: none;
+.flow-pill .flow-val {
+  color: var(--fg);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
 }
-.flow-node.is-codex::before { background: var(--codex); }
-.flow-node.is-codex .flow-key { color: var(--codex); }
-.flow-node.is-codex .flow-val { color: var(--codex); font-family: var(--font); font-size: 12px; font-weight: 600; }
-.flow-sep {
-  position: relative;
+.flow-pill .flow-val.is-dim { color: var(--fg-faint); }
+.flow-pill .flow-summary { color: var(--fg-faint); font-size: 11px; }
+.flow-pill .flow-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 8px;
-  overflow: hidden;
-  color: var(--flow-sep);
-  flex: 0 0 8px;
-  font-size: 11px;
-
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-inset);
+  color: var(--fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
-.flow-sep.is-live { color: var(--accent-hi);  }
-.statusbar-right { display: flex; align-items: center; gap: var(--sp-2); flex: 0 0 auto; }
+.flow-gateway.is-on {
+  border-color: var(--ok-line);
+  background: var(--ok-soft);
+  color: var(--fg);
+}
+.flow-gateway.is-on:hover {
+  border-color: var(--ok);
+}
+.flow-client.is-on {
+  border-color: var(--client-line);
+  background: var(--client-soft);
+  color: var(--client-color);
+}
+.flow-client.is-on .flow-count {
+  background: rgba(0, 0, 0, 0.18);
+  color: var(--client-color);
+}
+html[data-theme="light"] .flow-client.is-on .flow-count {
+  background: rgba(255, 255, 255, 0.72);
+}
+.flow-client.is-on.is-current {
+  border-color: var(--client-color);
+  box-shadow: 0 0 0 1px var(--client-soft);
+}
+.flow-client.is-off {
+  opacity: 0.72;
+  background: transparent;
+  color: var(--fg-faint);
+}
+.flow-client.is-off .flow-count {
+  background: transparent;
+  color: var(--fg-faint);
+  padding: 0 1px;
+  min-width: 0;
+  font-family: var(--font);
+  font-weight: 500;
+}
+.flow-client.is-off:hover {
+  opacity: 1;
+  background: var(--bg-panel);
+  color: var(--fg-dim);
+}
+.flow-sep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  color: var(--flow-sep);
+  flex: 0 0 12px;
+  font-size: 11px;
+  user-select: none;
+}
+.flow-sep.is-live { color: var(--accent-hi); }
+.statusbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+}
+.statusbar-right #log-toggle {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+}
 .theme-quick {
   display: inline-flex;
   align-items: center;
@@ -2951,10 +3039,8 @@ a:hover { text-decoration: underline; }
   .usage-stat-detail { white-space: normal; }
   .sidebar { padding: 16px 10px 10px; gap: 12px; }
   .sidebar-relaunch { font-size: 10.5px; padding: 0 7px; }
-  .flow { gap: 12px; }
-  .flow-node { flex: 0 0 auto; gap: 5px; }
   .statusbar { padding: 0 10px; gap: 8px; }
-  .statusbar-right { gap: 6px; }
+  .statusbar-right { gap: 6px; padding-left: 8px; }
   .setting { align-items: flex-start; gap: 12px; }
   .setting-ctl { max-width: 45%; flex-wrap: wrap; justify-content: flex-end; }
   .setting-desc { max-width: 60ch; }
@@ -3094,8 +3180,8 @@ a:hover { text-decoration: underline; }
 .card-head { min-height: 38px; padding: 8px 13px; gap: 8px; }
 .card-body { padding: 12px 13px; }
 .statusbar { background: var(--bg-shell); }
-.statusbar .flow { gap: 8px; }
-.statusbar .flow-node { min-width: 0; }
+.statusbar .flow { gap: 6px; }
+.statusbar .flow-pill { min-width: 0; }
 .statusbar .flow-key { white-space: nowrap; }
 
 .gateway-strip, .gateway-strip-state, .gateway-strip-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -3237,11 +3323,11 @@ a:hover { text-decoration: underline; }
 .pcard::before, .nav-item::before { display: none; }
 .path-list > * + * { margin-top: 6px; }
 @media (max-width: 1040px) {
-  .statusbar .flow { gap: 5px; }
-  .statusbar .flow-node { flex: 0 1 auto; gap: 3px; }
-  .statusbar .flow-provider .flow-summary { display: none; }
-  .statusbar .flow-node .flow-val { font-size: 10px; }
-  .statusbar .flow-node.is-codex .flow-val { display: none; }
+  .statusbar .flow { gap: 4px; }
+  .statusbar .flow-clients { gap: 4px; }
+  .statusbar .flow-pill { padding: 0 6px; gap: 4px; }
+  .statusbar .flow-gateway .flow-key { display: none; }
+  .statusbar .flow-sep { width: 9px; flex-basis: 9px; }
 }
 
 .settings-data { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 11px; }

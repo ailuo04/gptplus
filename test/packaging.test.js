@@ -55,6 +55,7 @@ test('Electron preload and main IPC agree on the streamlined client contract', a
     getAgyStatus: 'client:agy-status', launchAgy: 'client:agy-launch', setAgyAutoCompact: 'client:agy-auto-compact',
     setAgyContextWindow: 'client:agy-context-window', openAgyFolder: 'client:agy-open-folder',
     getOrcaStatus: 'client:orca-status', pickOrcaExecutable: 'client:orca-executable', openOrca: 'client:orca-open',
+    openOrcaGateway: 'client:orca-open-gateway', openOrcaFolder: 'client:orca-open-folder',
     restartOrca: 'client:orca-restart', setProviderClients: 'provider:clients:set', setModelClients: 'model:clients:set',
     setClientDefaultModel: 'client:default-model:set',
   };

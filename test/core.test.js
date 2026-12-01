@@ -1093,6 +1093,55 @@ test('catalog: slugify / parseSlug 往返（按第一个 __ 切分）', () => {
   assert.equal(slugify('p_ab12cd', 'gpt-6.1-sol', '梦幻 API'), '梦幻-API__gpt-6.1-sol');
 });
 
+test('store: legacy modelOrder migrates to independent orders, preserving explicit empty and partial orders', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-order-migration-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.json');
+  const legacy = { sharing: {}, remoteSync: {}, modelOrder: [' p::b ', '', 'p::a', 'p::b'] };
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const store = createStore({ configPath: file });
+  const order = ['p::b', 'p::a'];
+  assert.deepEqual(store.get().modelOrders, { codex: order, antigravity: order, orca: order });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).modelOrders, store.get().modelOrders);
+
+  const cfg = store.save({ ...legacy, modelOrders: { codex: [], antigravity: ['p::a', 'p::a', ' '] } });
+  assert.deepEqual(cfg.modelOrder, []);
+  assert.deepEqual(cfg.modelOrders, { codex: [], antigravity: ['p::a'], orca: order });
+});
+
+test('provider transfer: each client order survives full, partial and legacy imports', () => {
+  const { normalizeConfig } = require(path.join(CORE, 'store.js'));
+  const a = 'p_demo0001::gpt-6.1-sol';
+  const b = 'p_demo0001::claude-x';
+  const c = 'p_demo0002::qwen3';
+  const config = transferConfig();
+  config.modelOrders = { codex: [a, c, b], antigravity: [b, c, a], orca: [c, a, b] };
+  const payload = providerTransfer.createExportPayload(config);
+  const bytes = providerTransfer.encryptProviderConfigPortable(payload);
+  const decoded = providerTransfer.decryptProviderConfig({ fileName: 'backup.gptplus-providers', bytes });
+  assert.deepEqual(decoded.modelOrders, config.modelOrders);
+  assert.deepEqual(decoded.modelOrder, [a, c, b]);
+
+  const decisions = payload.providers.map(({ id }) => ({ sourceId: id, action: 'add' }));
+  const full = providerTransfer.createImportPlan({ currentConfig: {}, payload: decoded, decisions });
+  assert.deepEqual(full.config.modelOrders, config.modelOrders);
+
+  const partial = providerTransfer.createExportPayload(config, ['p_demo0001']);
+  assert.deepEqual(partial.modelOrders, { codex: [a, b], antigravity: [b, a], orca: [a, b] });
+  const target = normalizeConfig(config);
+  const x = 'p_existing::x';
+  target.providers.push({ id: 'p_existing', name: 'Other', models: [{ id: 'x' }] });
+  target.modelOrders = { codex: [x, b, a, c], antigravity: [a, x, c, b], orca: [c, x, b, a] };
+  const merged = providerTransfer.createImportPlan({ currentConfig: target, payload: partial,
+    decisions: [{ sourceId: 'p_demo0001', action: 'overwrite' }] });
+  assert.deepEqual(merged.config.modelOrders, { codex: [x, a, b, c], antigravity: [b, a, x, c], orca: [c, x, a, b] });
+
+  const legacy = { ...decoded };
+  delete legacy.modelOrders;
+  const migrated = providerTransfer.createImportPlan({ currentConfig: {}, payload: legacy, decisions });
+  assert.deepEqual(migrated.config.modelOrders, { codex: [a, c, b], antigravity: [a, c, b], orca: [a, c, b] });
+});
+
 test('store/catalog: modelOrder 持久化，并按稳定键重排跨渠道模型', (t) => {
   const dir = tmpDir('model-order');
   cleanup(t, dir);
@@ -1100,7 +1149,7 @@ test('store/catalog: modelOrder 持久化，并按稳定键重排跨渠道模型
   const p1 = store.upsertProvider({ name: '渠道 A', models: [{ id: 'm1' }, { id: 'm2' }] });
   const p2 = store.upsertProvider({ name: '渠道 B', models: [{ id: 'm3' }] });
   const order = [p2.id + '::m3', p1.id + '::m2', p1.id + '::m1'];
-  store.update((draft) => { draft.modelOrder = order; });
+  store.update((draft) => { draft.modelOrders.codex = order; });
   assert.deepEqual(store.get().modelOrder, order);
   const catalog = createCatalog({ store, paths: { CATALOG_PATH: path.join(dir, 'catalog.json'), CODEX_HOME: path.join(dir, 'codex-home') } });
   assert.deepEqual(catalog.buildEntries().map(({ entry }) => entry.slug), ['渠道-B__m3', '渠道-A__m2', '渠道-A__m1']);
@@ -2586,7 +2635,7 @@ test('ipc: 模型可单独删除，同时清理排序与默认模型', async (t)
   const p = store.upsertProvider({ id: 'p_aaaaaaaa', name: '渠道 A', models: [{ id: 'm1' }, { id: 'm2' }] });
   const other = store.upsertProvider({ id: 'p_bbbbbbbb', name: '渠道 B', models: [{ id: 'm3' }] });
   store.update((draft) => {
-    draft.modelOrder = [p.id + '::m1', other.id + '::m3', p.id + '::m2'];
+    draft.modelOrders.codex = [p.id + '::m1', other.id + '::m3', p.id + '::m2'];
     draft.inject.enabled = true;
     draft.inject.defaultModel = '渠道-A__m1';
   });

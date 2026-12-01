@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld('gptplus', {
   getOrcaStatus: () => invoke('gptplus:client:orca-status'),
   pickOrcaExecutable: (patch) => invoke('gptplus:client:orca-executable', patch),
   openOrca: () => invoke('gptplus:client:orca-open'),
+  openOrcaGateway: (options) => invoke('gptplus:client:orca-open-gateway', options),
+  openOrcaFolder: () => invoke('gptplus:client:orca-open-folder'),
   restartOrca: () => invoke('gptplus:client:orca-restart'),
   getLogs: () => invoke('gptplus:logs:get'),
   getUsage: () => invoke('gptplus:usage:get'),

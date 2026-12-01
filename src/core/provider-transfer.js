@@ -4,7 +4,7 @@
 // 文件保持可读 JSON，完整 payload 使用应用内置密钥进行便携式 AES-GCM 加密。
 // 该模块保持纯 Node CommonJS，方便在没有 Electron 的单元测试中覆盖。
 const crypto = require('node:crypto');
-const { normalizeConfig } = require('./store.js');
+const { normalizeConfig, normalizeModelOrders } = require('./store.js');
 const { slugForProvider, CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
 
 const FILE_FORMAT = 'gptplus-provider-config';
@@ -204,20 +204,17 @@ function validatePayloadV1(payload) {
     providers.push(provider);
   }
 
-  const modelOrder = [];
-  if (payload.modelOrder !== undefined) {
-    if (!Array.isArray(payload.modelOrder) || payload.modelOrder.some((key) => typeof key !== 'string')) {
+  const validateOrder = (order) => {
+    if (order !== undefined && (!Array.isArray(order) || order.some((key) => typeof key !== 'string'))) {
       fail('INVALID_CONFIG', '解密后的模型顺序无效');
     }
-    const validKeys = new Set(providers.flatMap((provider) => provider.models.map((model) => `${provider.id}::${model.id}`)));
-    const seen = new Set();
-    for (const raw of payload.modelOrder) {
-      const key = raw.trim();
-      if (!key || seen.has(key) || !validKeys.has(key)) continue;
-      seen.add(key);
-      modelOrder.push(key);
-    }
+  };
+  validateOrder(payload.modelOrder);
+  if (payload.modelOrders !== undefined && !isPlainObject(payload.modelOrders)) {
+    fail('INVALID_CONFIG', '解密后的模型顺序无效');
   }
+  for (const client of CLIENT_IDS) validateOrder(payload.modelOrders?.[client]);
+  const modelOrders = ordersForProviders(payload, providers);
 
   let defaultModelRef = null;
   if (payload.defaultModelRef !== undefined && payload.defaultModelRef !== null) {
@@ -236,7 +233,8 @@ function validatePayloadV1(payload) {
     format: FILE_FORMAT,
     version: PAYLOAD_VERSION,
     providers,
-    modelOrder,
+    modelOrder: modelOrders.codex,
+    modelOrders,
     defaultModelRef,
     injectEnabled: typeof payload.injectEnabled === 'boolean' ? payload.injectEnabled : null,
   };
@@ -266,6 +264,13 @@ function buildDefaultModelRef(config, selectedIds, defaultModel) {
   return null;
 }
 
+function ordersForProviders(config, providers) {
+  const validKeys = new Set(providers.flatMap((provider) => provider.models.map((model) => `${provider.id}::${model.id}`)));
+  const modelOrders = normalizeModelOrders(config.modelOrders, config.modelOrder);
+  for (const client of CLIENT_IDS) modelOrders[client] = modelOrders[client].filter((key) => validKeys.has(key));
+  return modelOrders;
+}
+
 function createExportPayload(config, providerIds = null) {
   const current = isPlainObject(config) ? config : {};
   const allProviders = Array.isArray(current.providers) ? current.providers : [];
@@ -278,9 +283,7 @@ function createExportPayload(config, providerIds = null) {
   const selected = allProviders.filter((provider) => !wanted || wanted.has(provider && provider.id));
   const selectedIds = new Set(selected.map((provider) => provider.id));
   const providers = selected.map((provider, index) => validateProvider(provider, index + 1));
-  const validKeys = new Set(providers.flatMap((provider) => provider.models.map((model) => `${provider.id}::${model.id}`)));
-  const modelOrder = (Array.isArray(current.modelOrder) ? current.modelOrder : [])
-    .filter((key) => typeof key === 'string' && validKeys.has(key));
+  const modelOrders = ordersForProviders(current, providers);
   const defaultModel = current.inject && typeof current.inject.defaultModel === 'string'
     ? current.inject.defaultModel
     : null;
@@ -288,7 +291,8 @@ function createExportPayload(config, providerIds = null) {
     format: FILE_FORMAT,
     version: PAYLOAD_VERSION,
     providers,
-    modelOrder,
+    modelOrder: modelOrders.codex,
+    modelOrders,
     defaultModelRef: buildDefaultModelRef(current, selectedIds, defaultModel),
     // 注入开关是全局状态。部分导出只携带选中的提供商，导入时应保持目标环境的开关。
     injectEnabled: wanted ? null : current.inject && current.inject.enabled === true,
@@ -529,25 +533,27 @@ function createImportPlan({ currentConfig, payload, decisions } = {}) {
     };
   }
 
-  const changedIds = new Set(sourceTargets.values());
-  const oldOrder = Array.isArray(next.modelOrder) ? next.modelOrder : [];
-  const order = oldOrder.filter((key) => ![...changedIds].some((id) => key.startsWith(`${id}::`)));
+  const changedPrefixes = [...sourceTargets.values()].map((id) => `${id}::`);
+  const isChanged = (key) => changedPrefixes.some((prefix) => key.startsWith(prefix));
   const mappedOrder = new Map();
   for (const source of validPayload.providers) {
     const targetId = sourceTargets.get(source.id);
     if (!targetId) continue;
     for (const model of source.models) mappedOrder.set(`${source.id}::${model.id}`, `${targetId}::${model.id}`);
   }
-  const incoming = [...new Set([
-    ...validPayload.modelOrder.map((key) => mappedOrder.get(key)).filter(Boolean),
-    ...mappedOrder.values(),
-  ])];
-  const firstChanged = oldOrder.findIndex((key) => [...changedIds].some((id) => key.startsWith(`${id}::`)));
-  order.splice(firstChanged < 0 ? order.length : firstChanged, 0, ...incoming);
   const finalModelKeys = new Set(next.providers.flatMap((provider) => provider.models.map((model) => `${provider.id}::${model.id}`)));
-  const seenOrder = new Set();
-  next.modelOrder = order.filter((key) => finalModelKeys.has(key) && !seenOrder.has(key) && seenOrder.add(key));
-  for (const key of finalModelKeys) if (!seenOrder.has(key)) next.modelOrder.push(key);
+  for (const client of CLIENT_IDS) {
+    const oldOrder = next.modelOrders[client];
+    const order = oldOrder.filter((key) => !isChanged(key));
+    const incoming = [...new Set([
+      ...validPayload.modelOrders[client].map((key) => mappedOrder.get(key)).filter(Boolean),
+      ...mappedOrder.values(),
+    ])];
+    const firstChanged = oldOrder.findIndex(isChanged);
+    order.splice(firstChanged < 0 ? order.length : firstChanged, 0, ...incoming);
+    next.modelOrders[client] = [...new Set([...order.filter((key) => finalModelKeys.has(key)), ...finalModelKeys])];
+  }
+  next.modelOrder = next.modelOrders.codex;
 
   let importedDefault = null;
   if (validPayload.defaultModelRef) {

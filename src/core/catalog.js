@@ -151,7 +151,7 @@ function createCatalog({ store, paths } = {}) {
     const config = store.get();
     const providers = [...store.providers(), ...createRemoteProviders(config)];
     let priority = 1;
-    for (const { provider, model } of orderModels(providers, store.get().modelOrder)) {
+    for (const { provider, model } of orderModels(providers, config.modelOrders?.codex ?? config.modelOrder)) {
       if (!provider || !model || !model.id || !isModelEnabledForClient(provider, model, 'codex')) continue;
       const slug = slugForProvider(provider, model.id, providers);
       out.push({ slug, entry: buildEntry(provider, model, priority, limits, providers) });

@@ -1692,44 +1692,82 @@ function enabledModelCount(clientId = 'codex') {
   return typeof s.modelsEnabled === 'number' ? s.modelsEnabled : s.models;
 }
 
-/** 状态栏的「提供商 → 网关 → ChatGPT」链路：本界面唯一的记忆点，直接反映系统接线 */
+/** 底部状态栏的「资源池 → 本地网关 → 三路客户端」交互胶囊链路，点击胶囊直达对应管理页 */
 function renderFlow(s) {
-  const nodes = [];
-  const sep = (live) => el('span', { class: 'flow-sep' + (live ? ' is-live' : ''), text: '→' });
+  if (!dom.flow) return;
+  const sep = (live) => el('span', { class: 'flow-sep' + (live ? ' is-live' : ''), attrs: { 'aria-hidden': 'true' }, text: '→' });
 
-  const providersNode = el('span', { class: 'flow-node flow-provider' }, [
+  const providerTotal = state.loaded.providers ? state.providers.length : (s?.providers ?? 0);
+  const modelTotal = state.loaded.models ? state.models.filter((m) => !m.hidden).length : (s?.models ?? 0);
+  const providersNode = el('button', {
+    class: 'flow-pill flow-provider' + (state.view === 'providers' ? ' is-current' : ''),
+    type: 'button',
+    title: s ? `共 ${providerTotal} 个提供商、${modelTotal} 个模型（点击前往提供商管理）` : '正在读取提供商与模型…',
+    on: { click: () => navigate('providers') },
+  }, s ? [
     el('span', { class: 'flow-key', text: '提供商' }),
-    el('span', { class: 'flow-summary', text: s ? `${s.providers} 个 · 模型 ${s.models}` : '正在读取…' }),
+    el('span', { class: 'flow-count mono', text: String(providerTotal) }),
+    el('span', { class: 'flow-dot-sep', attrs: { 'aria-hidden': 'true' }, text: '·' }),
+    el('span', { class: 'flow-key', text: '模型' }),
+    el('span', { class: 'flow-count mono', text: String(modelTotal) }),
+  ] : [
+    el('span', { class: 'flow-summary', text: '正在读取…' }),
   ]);
 
   const gw = (s && s.gateway) || null;
   const gatewayRunning = !!gw?.running;
-  const gatewayNode = el('span', { class: 'flow-node flow-gateway' }, [
+  const gatewayUrl = gw?.url || (gw ? `http://${gw.host || '127.0.0.1'}:${gw.port}` : '');
+  const gatewayStateText = gw
+    ? (gatewayRunning ? `:${gw.port}` : gw.enabled ? `未运行 :${gw.port}` : '已停用')
+    : '–';
+  const gatewayTitle = gw
+    ? `${gatewayRunning ? '本地网关运行中' : gw.enabled ? '本地网关未运行' : '本地网关已停用'}${gatewayUrl ? ` · ${gatewayUrl}` : ''}（点击前往设置）`
+    : '点击前往网关设置';
+  const gatewayNode = el('button', {
+    class: 'flow-pill flow-gateway' + (gatewayRunning ? ' is-on' : ' is-off') + (state.view === 'settings' ? ' is-current' : ''),
+    type: 'button',
+    title: gatewayTitle,
+    on: { click: () => navigate('settings') },
+  }, [
     el('span', { class: 'dot ' + (gw ? (gatewayRunning ? 'dot-ok' : gw.enabled ? 'dot-warn' : 'dot-off') : 'dot-off') }),
     el('span', { class: 'flow-key', text: '网关' }),
-    el('span', {
-      class: 'flow-val' + (gw && gatewayRunning ? '' : ' is-dim'),
-      title: gw?.url || (gw ? `${gw.host || '127.0.0.1'}:${gw.port}` : ''),
-      text: gw ? (gatewayRunning ? `运行中 :${gw.port}` : gw.enabled ? `未运行 :${gw.port}` : '未启用') : '–',
-    }),
+    el('span', { class: 'flow-val' + (gw && gatewayRunning ? '' : ' is-dim'), text: gatewayStateText }),
   ]);
 
   const inject = (s && s.inject) || null;
-  const codexNode = el('span', { class: 'flow-node is-codex' }, [
-    el('span', { class: 'dot ' + (inject && inject.enabled ? 'dot-warn' : 'dot-off') }),
-    el('span', { class: 'flow-key', text: 'ChatGPT' }),
-    el('span', {
-      class: 'flow-val',
-      text: inject && inject.enabled ? `已注入 ${enabledModelCount()} 个` : '未注入',
-    }),
-  ]);
+  const clientSpecs = [
+    ['codex', 'Codex', !!inject?.enabled],
+    ['antigravity', 'Antigravity', !!s?.antigravity?.enabled],
+    ['orca', 'Orca', !!s?.orca?.enabled],
+  ];
+  const anyChannel = clientSpecs.some(([, , on]) => on);
+  const clientsGroup = el('div', {
+    class: 'flow-clients',
+    attrs: { role: 'group', 'aria-label': '客户端通道状态' },
+  }, clientSpecs.map(([id, label, channelOn]) => {
+    const count = clientScopedModelCount(id, s) ?? enabledModelCount(id);
+    return el('button', {
+      class: `flow-pill flow-client client-${id}${channelOn ? ' is-on' : ' is-off'}${state.view === id ? ' is-current' : ''}`,
+      type: 'button',
+      data: { flowClient: id },
+      title: channelOn
+        ? `${label} 通道已开启 · ${count} 个可用模型（点击进入 ${label} 配置）`
+        : `${label} 通道未开启（点击进入 ${label} 配置）`,
+      on: { click: () => navigate(id) },
+    }, [
+      el('span', { class: channelOn ? 'client-lamp' : 'dot dot-off' }),
+      el('span', { class: 'flow-key', text: label }),
+      el('span', { class: 'flow-count mono', text: channelOn ? String(count) : '关' }),
+    ]);
+  }));
 
-  const additions = [['antigravity', 'Antigravity'], ['orca', 'Orca']].filter(([key]) => s?.[key]?.enabled).map(([key, label]) => el('span', {
-    class: `flow-node client-${key}`, title: s?.[key]?.enabled ? '通道已开启' : '通道已关闭',
-  }, [el('span', { class: s?.[key]?.enabled ? 'client-lamp' : 'dot dot-off' }), el('span', { class: 'flow-key', text: label })]));
-  const anyChannel = inject?.enabled || s?.antigravity?.enabled || s?.orca?.enabled;
-  nodes.push(providersNode, sep(gatewayRunning && !!anyChannel), gatewayNode, sep(!!anyChannel), ...(inject?.enabled ? [codexNode] : []), ...additions, !anyChannel ? el('span', { class: 'muted', text: '未接通客户端' }) : null);
-  dom.flow.replaceChildren(...nodes.filter(Boolean));
+  dom.flow.replaceChildren(
+    providersNode,
+    sep(gatewayRunning),
+    gatewayNode,
+    sep(gatewayRunning && anyChannel),
+    clientsGroup,
+  );
 }
 
 function updateUsageBadge(badge = dom.nav?.querySelector('[data-badge="usage"]')) {

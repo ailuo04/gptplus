@@ -26,10 +26,10 @@ export function renderModels(ctx, clientId, defaultModel = '') {
   if (dragState.row) cancelModelDrag();
   const { el, icon } = ctx;
   const supportsAgyContext = clientId === 'antigravity' || clientId === 'orca';
-  const models = ctx.state.models || [];
   const clientName = CLIENT_NAMES[clientId];
   const activeForClient = (model) => model.enabled && model.providerEnabled !== false && !model.hidden && modelHasClient(model, clientId);
-  const scoped = models.filter(activeForClient);
+  const scoped = () => modelsForClient(ctx, clientId).filter(activeForClient);
+  const beginDrag = (event, row) => beginModelDrag(ctx, clientId, event, row, refreshDefaultOptions);
   const filter = filters.get(clientId) || { query: '', onlyEnabled: false };
   filters.set(clientId, filter);
   const rowsBox = el('div', { class: 'table' });
@@ -37,7 +37,8 @@ export function renderModels(ctx, clientId, defaultModel = '') {
 
   function refresh() {
     if (dragState.rowsBox === rowsBox) cancelModelDrag();
-    const visible = models.filter((m) => {
+    const orderedModels = modelsForClient(ctx, clientId);
+    const visible = orderedModels.filter((m) => {
       if (filter.onlyEnabled && !activeForClient(m)) return false;
       if (!filter.query) return true;
       return (
@@ -47,7 +48,7 @@ export function renderModels(ctx, clientId, defaultModel = '') {
         String(m.providerName || '').toLowerCase().includes(filter.query)
       );
     });
-    countLabel.textContent = `显示 ${visible.length} / ${models.length} 个`;
+    countLabel.textContent = `显示 ${visible.length} / ${orderedModels.length} 个`;
 
     const rows = visible.map((m, index) => {
       const active = activeForClient(m);
@@ -85,7 +86,7 @@ export function renderModels(ctx, clientId, defaultModel = '') {
             : active ? clientButton(ctx, '设为默认', () => save(m.slug), { size: 'btn-xs', className: 'model-make-default' }) : null,
           supportsAgyContext ? agyContextButton(ctx, m, clientId, active) : null,
           el('div', { class: 'model-action-icons' }, [remoteLabelButton(ctx, m), deleteModelButton(ctx, m),
-            dragHandle(ctx, row, filter.query || filter.onlyEnabled, visible, index)]),
+            dragHandle(ctx, filter.query || filter.onlyEnabled, visible.length, index, (event) => beginDrag(event, row))]),
         ].filter(Boolean),
       );
       return row;
@@ -93,8 +94,8 @@ export function renderModels(ctx, clientId, defaultModel = '') {
 
     if (!rows.length) {
       rowsBox.replaceChildren(el('div', { class: 'log-empty' }, [
-        el('div', { text: models.length ? '没有匹配的模型' : '还没有可用模型' }),
-        models.length ? el('span', { class: 'hint', text: '清空搜索或切换为全部模型。' })
+        el('div', { text: orderedModels.length ? '没有匹配的模型' : '还没有可用模型' }),
+        orderedModels.length ? el('span', { class: 'hint', text: '清空搜索或切换为全部模型。' })
           : clientButton(ctx, '去添加提供商', () => ctx.navigate('providers'), { icon: 'plus' }),
       ]));
       return;
@@ -104,7 +105,7 @@ export function renderModels(ctx, clientId, defaultModel = '') {
       el('span', { text: '当前端' }), el('span', { text: '默认与操作' }),
     ]), ...rows);
     if (!filter.query && !filter.onlyEnabled) {
-      bindDragRows(ctx, rows);
+      bindDragRows(rows, beginDrag);
     }
   }
 
@@ -134,15 +135,22 @@ export function renderModels(ctx, clientId, defaultModel = '') {
   });
 
   let savedDefault = defaultModel || '';
-  const selectedDefault = scoped.find((m) => m.slug === savedDefault);
   const optionLabel = (m) => `${m.label || m.slug} · ${m.providerName || '—'}`;
-  const defaultSelect = el('select', { class: 'input wb-default-select', disabled: !scoped.length,
+  const automaticLabel = '自动顺位（首个可用模型）';
+  const defaultSelect = el('select', { class: 'input wb-default-select',
     attrs: { 'aria-label': `${clientName} 专属默认模型` },
-    title: selectedDefault ? optionLabel(selectedDefault) : '自动顺位（首个可用模型）',
     on: { change: () => void save(defaultSelect.value || null) },
-  }, [el('option', { value: '', text: '自动顺位（首个可用模型）' }), ...scoped.map((m) =>
-    el('option', { value: m.slug, text: optionLabel(m) }))]);
-  defaultSelect.value = savedDefault;
+  });
+  function refreshDefaultOptions() {
+    const candidates = scoped();
+    const selected = candidates.find((m) => m.slug === savedDefault);
+    defaultSelect.replaceChildren(el('option', { value: '', text: automaticLabel }), ...candidates.map((m) =>
+      el('option', { value: m.slug, text: optionLabel(m) })));
+    defaultSelect.title = selected ? optionLabel(selected) : automaticLabel;
+    defaultSelect.value = savedDefault;
+    defaultSelect.disabled = !candidates.length;
+  }
+  refreshDefaultOptions();
   async function save(slug) {
     if (viewState.busy) { defaultSelect.value = savedDefault; return; }
     viewState.busy = true;
@@ -161,7 +169,7 @@ export function renderModels(ctx, clientId, defaultModel = '') {
       ctx.renderChrome?.();
       ctx.renderCurrent?.(true, { preserveScrollTop: true });
     } catch (err) { ctx.toastError(err, '设置默认模型失败'); }
-    finally { viewState.busy = false; defaultSelect.disabled = !scoped.length; defaultSelect.value = savedDefault; }
+    finally { viewState.busy = false; refreshDefaultOptions(); }
   }
 
   refresh();
@@ -262,16 +270,16 @@ function compactWindow(tokens) {
   return new Intl.NumberFormat('en', { maximumSignificantDigits: 3 }).format(tokens / (million ? 1_000_000 : 1_000)) + (million ? 'M' : 'K');
 }
 
-function dragHandle(ctx, row, filtered, models, index) {
+function dragHandle(ctx, filtered, count, index, beginDrag) {
   const { el } = ctx;
   return el('button', {
     class: 'btn btn-icon model-drag-handle',
     type: 'button',
-    disabled: viewState.busy || filtered || models.length < 2 ? true : null,
+    disabled: viewState.busy || filtered || count < 2 ? true : null,
     title: filtered ? '清空搜索并取消「只看已启用」后可排序' : '按住拖动调整模型顺序',
     attrs: { 'aria-label': `拖动第 ${index + 1} 个模型调整顺序`, 'tabindex': '-1' },
     on: {
-      pointerdown: (event) => beginModelDrag(ctx, event, row),
+      pointerdown: beginDrag,
     },
   }, [el('span', { class: 'drag-grip', text: '::' })]);
 }
@@ -439,16 +447,16 @@ export function reorderModelKeys(keys, fromIndex, toIndex) {
   return next;
 }
 
-function bindDragRows(ctx, rows) {
+function bindDragRows(rows, beginDrag) {
   rows.forEach((row) => {
     row.addEventListener('pointerdown', (event) => {
       if (event.target && event.target.closest && event.target.closest('button')) return;
-      beginModelDrag(ctx, event, row);
+      beginDrag(event, row);
     });
   });
 }
 
-function beginModelDrag(ctx, event, row) {
+function beginModelDrag(ctx, clientId, event, row, onSaved) {
   if (event.button !== undefined && event.button !== 0) return;
   const rowsBox = row.parentNode;
   if (dragState.row) {
@@ -474,7 +482,7 @@ function beginModelDrag(ctx, event, row) {
   dragState.rowTops = rows.map((item) => item.getBoundingClientRect().top);
   dragState.grabOffsetY = event.clientY - rect.top;
   dragState.pointerId = event.pointerId ?? null;
-  dragState.finish = (finishEvent) => finishModelDrag(ctx, rowsBox, finishEvent);
+  dragState.finish = (finishEvent) => finishModelDrag(ctx, clientId, rowsBox, finishEvent, onSaved);
   dragState.onBlur = () => cancelModelDrag();
   row.classList.add('is-dragging');
   row.setPointerCapture?.(event.pointerId);
@@ -628,7 +636,7 @@ export function dragTargetIndex(rowTops, startIndex, rowHeight, pointerY, grabOf
   return naturalIndex;
 }
 
-async function finishModelDrag(ctx, rowsBox, event) {
+async function finishModelDrag(ctx, clientId, rowsBox, event, onSaved) {
   if (!dragState.row || dragState.pointerId !== null && event?.pointerId !== dragState.pointerId) return;
   if (Number.isFinite(event?.clientY)) {
     // 松手可能发生在最后一个 requestAnimationFrame 之前，先同步目标位置再提交。
@@ -638,16 +646,8 @@ async function finishModelDrag(ctx, rowsBox, event) {
   const rows = dragState.rows;
   const fromIndex = dragState.startIndex;
   const toIndex = dragState.targetIndex;
-  const draggedRow = dragState.row;
   const orderKeys = rows.map((row) => row.dataset.orderKey).filter(Boolean);
-  const visibleOrder = reorderModelKeys(orderKeys, fromIndex, toIndex);
-  // 仅重排本表涉及的槽位，不把其他客户端独有的模型挤到清单末尾。
-  const visibleKeys = new Set(orderKeys);
-  let nextIndex = 0;
-  const nextKeys = (ctx.state.models || []).map((model) => {
-    const key = model.orderKey || `${model.providerId}::${model.modelId}`;
-    return visibleKeys.has(key) ? visibleOrder[nextIndex++] : key;
-  });
+  const nextKeys = reorderModelKeys(orderKeys, fromIndex, toIndex);
   const firstRects = new Map(rows.map((row) => [row, row.getBoundingClientRect()]));
   const movedRows = reorderModelRows(rowsBox, rows, fromIndex, toIndex);
   removeDragListeners();
@@ -664,10 +664,17 @@ async function finishModelDrag(ctx, rowsBox, event) {
   viewState.busy = true;
   let saved = false;
   try {
-    const status = await ctx.api.reorderModels({ orderKeys: nextKeys });
-    applyModelOrderToState(ctx, nextKeys);
-    if (status && typeof status === 'object') ctx.state.status = status;
-    markRelaunchIfInjected(ctx);
+    const status = await ctx.api.reorderModels({ client: clientId, orderKeys: nextKeys });
+    ctx.state.status = {
+      ...ctx.state.status,
+      ...status,
+      modelOrders: { ...(status?.modelOrders ?? ctx.state.status?.modelOrders), [clientId]: nextKeys },
+    };
+    if (clientId === 'codex') {
+      applyModelOrderToState(ctx, nextKeys);
+      markRelaunchIfInjected(ctx);
+    }
+    onSaved();
     saved = true;
   } catch (err) {
     ctx.toastError(err, '调整模型顺序失败');
@@ -675,12 +682,22 @@ async function finishModelDrag(ctx, rowsBox, event) {
     viewState.busy = false;
     if (!saved) await ctx.reload('models', { preserveScrollTop: true });
   }
-  void draggedRow;
+}
+
+function modelsForClient(ctx, clientId) {
+  const models = ctx.state.models || [];
+  const status = ctx.state.status;
+  const order = status?.modelOrders?.[clientId];
+  if (!Array.isArray(order)) return models;
+  return orderModelsByKey(models, [...order, ...(status.modelOrderFallback || [])]);
 }
 
 /** 保存成功后只同步内存顺序，避免重建整页导致松手瞬间闪烁。 */
 function applyModelOrderToState(ctx, orderKeys) {
-  const models = Array.isArray(ctx.state.models) ? ctx.state.models : [];
+  ctx.state.models = orderModelsByKey(ctx.state.models || [], orderKeys);
+}
+
+function orderModelsByKey(models, orderKeys) {
   const byKey = new Map(models.map((model) => [
     model.orderKey || `${model.providerId}::${model.modelId}`,
     model,
@@ -692,7 +709,7 @@ function applyModelOrderToState(ctx, orderKeys) {
     ordered.push(model);
     byKey.delete(key);
   }
-  ctx.state.models = [...ordered, ...byKey.values()];
+  return [...ordered, ...byKey.values()];
 }
 
 function reorderModelRows(rowsBox, currentRows, fromIndex, toIndex) {

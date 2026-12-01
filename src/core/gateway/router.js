@@ -55,7 +55,9 @@ function createRouter({ store } = {}) {
   function listModels({ client } = {}) {
     const out = [];
     const list = providers();
-    const configuredOrder = store?.get?.()?.modelOrder;
+    const cfg = store?.get?.();
+    const orderClient = CLIENT_IDS.includes(client) ? client : 'codex';
+    const configuredOrder = cfg?.modelOrders?.[orderClient] ?? cfg?.modelOrder;
     for (const { provider, model } of orderModels(list, configuredOrder)) {
       const modelId = modelIdOf(model);
       if (!modelId) continue;

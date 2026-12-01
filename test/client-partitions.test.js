@@ -179,6 +179,102 @@ test('snapshots cannot restore or save across equal-content workspace files', (t
   assert.equal(first.list().length, 2);
 });
 
+test('per-client model order drives HTTP catalogs without rewriting Codex for Antigravity or Orca', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-client-order-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const { createContext } = require('./src/core/context.js');
+    const { registerIpc } = require('./src/core/ipc.js');
+    (async () => {
+      const ctx = await createContext();
+      try {
+        const key = (id) => 'p_demo::' + id;
+        const ids = (models) => models.map((m) => m.modelId);
+        ctx.store.upsertProvider({ id: 'p_demo', name: 'Demo', models: ['a', 'b', 'c'] });
+        ctx.store.update((cfg) => {
+          cfg.inject.enabled = true;
+          cfg.antigravity.enabled = true;
+          cfg.orca.enabled = true;
+        });
+        ctx.syncInjection();
+        const handlers = new Map();
+        registerIpc({ ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, ctx });
+        const reorder = (client, ...order) => handlers.get('gptplus:model:reorder')({}, { client, orderKeys: order.map(key) });
+        const move = (client, modelId, direction) => handlers.get('gptplus:model:move')({}, { client, providerId: 'p_demo', modelId, direction });
+        const { CATALOG_PATH, CODEX_CONFIG_PATH } = ctx.paths;
+        const files = [CATALOG_PATH, CODEX_CONFIG_PATH];
+        for (const file of files) fs.utimesSync(file, 1234567890, 1234567890);
+        const before = files.map((file) => [fs.statSync(file).mtimeMs, fs.readFileSync(file, 'utf8')]);
+        const lastWrite = ctx.status().codex.lastWrite;
+
+        await reorder('orca', 'c', 'a', 'b');
+        await reorder('antigravity', 'b', 'a', 'c');
+        await move('antigravity', 'c', 'up');
+        await move('orca', 'c', 'up'); // No-op must not trigger a Codex write either.
+        assert.deepEqual(ids(ctx.models()), ['a', 'b', 'c']);
+        assert.deepEqual(ids(ctx.models('orca')), ['c', 'a', 'b']);
+        assert.deepEqual(ids(ctx.models('antigravity')), ['b', 'c', 'a']);
+        assert.deepEqual(ctx.status().codex.lastWrite, lastWrite);
+        assert.deepEqual(files.map((file) => [fs.statSync(file).mtimeMs, fs.readFileSync(file, 'utf8')]), before);
+        await assert.rejects(reorder('wrong', 'c'), /未知客户端/);
+        await assert.rejects(move('wrong', 'c', 'up'), /未知客户端/);
+
+        const status = await reorder('codex', 'a', 'c', 'b');
+        assert.deepEqual(status.modelOrders, {
+          codex: ['a', 'c', 'b'].map(key), antigravity: ['b', 'c', 'a'].map(key), orca: ['c', 'a', 'b'].map(key),
+        });
+        assert.deepEqual(ctx.store.get().modelOrder, status.modelOrders.codex);
+        assert.deepEqual(JSON.parse(fs.readFileSync(CATALOG_PATH)).models.map((m) => m.slug), ['Demo__a', 'Demo__c', 'Demo__b']);
+
+        const { url } = await ctx.gateway.start({ port: 0 });
+        const headers = ctx.gateway.authHeaders();
+        const list = async (prefix) => {
+          const response = await fetch(new URL(prefix + '/v1/models', url), { headers });
+          assert.equal(response.status, 200);
+          return (await response.json()).data.map((m) => m.id);
+        };
+        assert.deepEqual(await list('/antigravity'), ['Demo__b', 'Demo__c', 'Demo__a']);
+        assert.deepEqual(await list('/orca'), ['Demo__c', 'Demo__a', 'Demo__b']);
+        assert.deepEqual(await list(''), ['Demo__a', 'Demo__c', 'Demo__b']);
+
+        await handlers.get('gptplus:model:clients:set')({}, { providerId: 'p_demo', modelId: 'a', clients: ['orca', 'antigravity'] });
+        assert.equal(ctx.store.get().inject.defaultModel, 'Demo__c', 'invalidated Codex default falls back to Codex order');
+        await handlers.get('gptplus:model:delete')({}, { providerId: 'p_demo', modelId: 'b' });
+        const afterDelete = ctx.store.get().modelOrders;
+        assert.deepEqual(afterDelete, {
+          codex: ['a', 'c'].map(key), antigravity: ['c', 'a'].map(key), orca: ['c', 'a'].map(key),
+        });
+
+        ctx.store.update((cfg) => {
+          cfg.remoteSync.sources.push({ id: 'peer', name: 'Peer', models: [{ providerId: 'origin', modelId: 'model', enabled: true }] });
+        });
+        const { providerId, modelId, orderKey } = ctx.models().find((model) => model.remote);
+        const restoredOrders = Object.fromEntries(Object.entries(afterDelete).map(([client, keys]) => [client, [...keys, orderKey]]));
+        ctx.store.update((cfg) => { cfg.modelOrders = restoredOrders; });
+        for (const channel of ['gptplus:remote:model:delete', 'gptplus:model:delete']) {
+          const hidden = await handlers.get(channel)({}, { providerId, modelId });
+          assert.deepEqual(hidden.modelOrders, afterDelete);
+          assert.deepEqual(ctx.store.get().modelOrder, afterDelete.codex);
+          const restored = await handlers.get('gptplus:remote:model:restore')({}, { providerId, modelId });
+          assert.deepEqual(restored.modelOrders, restoredOrders);
+          assert.deepEqual(ctx.store.get().modelOrder, restoredOrders.codex);
+        }
+      } finally {
+        await ctx.gateway.stop();
+        ctx.remoteSync.stop();
+        ctx.balanceRuntime.stop();
+      }
+    })().catch((err) => { console.error(err); process.exitCode = 1; });
+  `], {
+    cwd: path.resolve(__dirname, '..'), encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, GPTPLUS_HOME: path.join(root, 'app'), CODEX_HOME: path.join(root, 'codex') },
+  });
+  assert.equal(run.status, 0, run.stderr || run.error?.message);
+});
+
 test('per-client provider/model scoping isolates Codex catalog, /v1, /antigravity, /orca and per-client defaultModel', async (t) => {
   const { createStore } = require('../src/core/store.js');
   const { createCatalog } = require('../src/core/catalog.js');
@@ -458,7 +554,7 @@ test('Antigravity auto-compact setting persists and only changes the next direct
   const save = (threshold) => endpoints.get('gptplus:client:agy-auto-compact')(threshold);
   const launch = () => endpoints.get('gptplus:client:agy-launch')();
   assert.equal(store.get().antigravity.autoCompactThreshold, null);
-  assert.equal(save(' 60% ').autoCompactThreshold, '60%');
+  assert.equal((await save(' 60% ')).autoCompactThreshold, '60%');
   assert.equal(createStore({ configPath }).get().antigravity.autoCompactThreshold, '60%');
   assert.equal(launches.length, 0);
   for (const bad of ['0%', '101%', '0K', '-1', '0.01', '100K & invalid', 120000, '9007199254740992']) {
@@ -470,7 +566,7 @@ test('Antigravity auto-compact setting persists and only changes the next direct
   assert.equal(launches[0].agy_cli_auto_compact_override, undefined);
   assert.equal(env.agy_cli_auto_compact_override, '90%');
   for (const [input, expected] of [['120000', '120000'], [' 120k ', '120K'], ['0.5M', '0.5M']]) {
-    assert.equal(save(input).autoCompactThreshold, expected);
+    assert.equal((await save(input)).autoCompactThreshold, expected);
   }
   store.update((config) => { config.antigravity.enabled = false; });
   await launch();
@@ -478,7 +574,7 @@ test('Antigravity auto-compact setting persists and only changes the next direct
   assert.equal(launches[1].AGY_CLI_AUTO_COMPACT_OVERRIDE, undefined);
   assert.equal(launches[1].agy_cli_auto_compact_override, '90%');
   store.update((config) => { config.antigravity.enabled = true; });
-  assert.equal(save('').autoCompactThreshold, null);
+  assert.equal((await save('')).autoCompactThreshold, null);
   await launch();
   assert.equal(Object.keys(launches[2]).some((key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'), false);
 });

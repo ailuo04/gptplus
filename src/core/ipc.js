@@ -7,7 +7,7 @@ const { normalizeModelLimits, normalizeTheme, normalizeUpdateSettings } = requir
 const { normalizeBaseUrl } = require('./base-url.js');
 const { normalizeImageConfig } = require('./plugin-manager.js');
 const { validateImageConfig } = require('./image-generation.js');
-const { slugForProvider, CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
+const { slugForProvider, CLIENT_IDS, normalizeClientIds, modelKey, orderModels } = require('./model-utils.js');
 const { resolveChatGptExe } = require('./chatgpt-install.js');
 const { relaunchChatGpt } = require('./chatgpt-launch.js');
 const { readChatGptStartupTask, disableChatGptStartupTask } = require('./chatgpt-startup-task.js');
@@ -209,6 +209,13 @@ function registerIpc(deps) {
   };
 
   require('./client-ipc.js').registerClientIpc({ handle, ctx, dialog, shell, publish });
+
+  async function syncAntigravityAfterGatewayChange(before) {
+    const { gateway, antigravity } = store.get();
+    if (!antigravity?.enabled || (before.port === gateway.port && before.token === gateway.token)) return;
+    try { await ctx.syncAntigravityEnv?.(); }
+    catch (error) { ctx.log({ level: 'warn', msg: '网关设置已保存，但 Antigravity 用户环境同步失败：' + error.message }); }
+  }
 
   // ---- 状态 ----
   const pluginWithRuntime = (plugin) => plugin?.id === 'custom-imagegen'
@@ -509,7 +516,7 @@ function registerIpc(deps) {
     return { canceled: true };
   });
 
-  handle('gptplus:provider:import:apply', (input = {}) => {
+  handle('gptplus:provider:import:apply', async (input = {}) => {
     const sessionId = String(input && input.sessionId || '');
     const session = importSessions.get(sessionId);
     if (!session) throw new ProviderTransferError('SESSION_EXPIRED', '导入预览已过期，请重新选择配置文件');
@@ -553,6 +560,7 @@ function registerIpc(deps) {
       }
       throw new ProviderTransferError('IMPORT_FAILED', '导入失败，提供商配置已回滚');
     }
+    await syncAntigravityAfterGatewayChange(before.gateway);
     forgetImportSession(sessionId);
     ctx.log({
       level: 'info',
@@ -757,24 +765,40 @@ function registerIpc(deps) {
     return updateRemoteModel(providerId, modelId, (model) => { model.enabled = !!enabled; });
   });
 
-  handle('gptplus:remote:model:delete', ({ providerId, modelId } = {}) => {
+  function setClientModelOrder(draft, client, order) {
+    draft.modelOrders[client] = order;
+    if (client === 'codex') draft.modelOrder = order;
+  }
+
+  function removeModelFromOrders(draft, key) {
+    for (const client of CLIENT_IDS) {
+      setClientModelOrder(draft, client, draft.modelOrders[client].filter((item) => item !== key));
+    }
+  }
+
+  function hideRemoteModel(providerId, modelId) {
     return updateRemoteModel(providerId, modelId, (model, draft) => {
       model.hidden = true;
       model.enabled = false;
-      draft.modelOrder = (draft.modelOrder || []).filter((item) => item !== providerId + '::' + modelId);
+      removeModelFromOrders(draft, modelKey(providerId, modelId));
       if (draft.inject.defaultModel === slugForProvider(
         createRemoteProviders(draft, { includeHidden: true }).find((item) => item.id === providerId),
         modelId,
         [...store.providers(), ...createRemoteProviders(draft, { includeHidden: true })],
       )) draft.inject.defaultModel = null;
     });
-  });
+  }
+
+  handle('gptplus:remote:model:delete', ({ providerId, modelId } = {}) => hideRemoteModel(providerId, modelId));
 
   handle('gptplus:remote:model:restore', ({ providerId, modelId } = {}) => {
     return updateRemoteModel(providerId, modelId, (model, draft) => {
       model.hidden = false;
-      const key = providerId + '::' + modelId;
-      if (!draft.modelOrder.includes(key)) draft.modelOrder.push(key);
+      const key = modelKey(providerId, modelId);
+      for (const client of CLIENT_IDS) {
+        const order = draft.modelOrders[client];
+        if (!order.includes(key)) setClientModelOrder(draft, client, [...order, key]);
+      }
     });
   });
 
@@ -816,10 +840,7 @@ function registerIpc(deps) {
     const before = store.get();
     const remoteProvider = createRemoteProviders(before, { includeHidden: true }).find((item) => item.id === providerId);
     if (remoteProvider) {
-      return updateRemoteModel(providerId, modelId, (model) => {
-        model.hidden = true;
-        model.enabled = false;
-      });
+      return hideRemoteModel(providerId, modelId);
     }
     const provider = store.getProvider(providerId);
     if (!provider) throw new Error('提供商不存在');
@@ -835,7 +856,7 @@ function registerIpc(deps) {
       const item = (draft.providers || []).find((p) => p.id === providerId);
       if (!item) throw new Error('提供商不存在');
       item.models = (item.models || []).filter((model) => model.id !== modelId);
-      draft.modelOrder = (draft.modelOrder || []).filter((orderKey) => orderKey !== key);
+      removeModelFromOrders(draft, key);
       if (draft.inject.defaultModel === deletedSlug) draft.inject.defaultModel = null;
       if (draft.antigravity?.defaultModel === deletedSlug) draft.antigravity.defaultModel = null;
       if (draft.orca?.defaultModel === deletedSlug) draft.orca.defaultModel = null;
@@ -882,52 +903,36 @@ function registerIpc(deps) {
     }
   });
 
-  handle('gptplus:model:move', ({ providerId, modelId, direction } = {}) => {
+  function modelOrderProviders(cfg) {
+    return [...cfg.providers, ...createRemoteProviders(cfg, { includeHidden: true })];
+  }
+
+  handle('gptplus:model:move', ({ client = 'codex', providerId, modelId, direction } = {}) => {
+    if (!CLIENT_IDS.includes(client)) throw new Error('未知客户端');
     const sign = direction === 'up' ? -1 : direction === 'down' ? 1 : 0;
     if (!sign) throw new Error('无效的排序方向');
     const cfg = store.get();
-    const models = [];
-    for (const provider of cfg.providers || []) {
-      for (const model of provider.models || []) {
-        if (model && model.id) models.push({ key: provider.id + '::' + model.id });
-      }
-    }
-    for (const model of ctx.models().filter((item) => item.remote)) models.push({ key: model.orderKey });
-    const current = Array.isArray(cfg.modelOrder) ? cfg.modelOrder.filter((key) => models.some((item) => item.key === key)) : [];
-    for (const item of models) if (!current.includes(item.key)) current.push(item.key);
-    const key = providerId + '::' + modelId;
+    const current = orderModels(modelOrderProviders(cfg), cfg.modelOrders[client]).map(({ key }) => key);
+    const key = modelKey(providerId, modelId);
     const index = current.indexOf(key);
     const target = index + sign;
-    if (index < 0 || target < 0 || target >= current.length) return afterChange();
+    if (index < 0 || target < 0 || target >= current.length) return publish();
     [current[index], current[target]] = [current[target], current[index]];
-    store.update((draft) => { draft.modelOrder = current; });
-    ctx.log({ level: 'info', msg: '模型顺序已调整: ' + key, providerId, model: modelId });
-    return afterChange();
+    store.update((draft) => { setClientModelOrder(draft, client, current); });
+    ctx.log({ level: 'info', msg: client + ' 模型顺序已调整: ' + key, providerId, model: modelId });
+    return client === 'codex' ? afterChange() : publish();
   });
 
-  handle('gptplus:model:reorder', ({ orderKeys } = {}) => {
+  handle('gptplus:model:reorder', ({ client = 'codex', orderKeys } = {}) => {
+    if (!CLIENT_IDS.includes(client)) throw new Error('未知客户端');
     if (!Array.isArray(orderKeys) || orderKeys.some((key) => typeof key !== 'string')) {
       throw new Error('orderKeys 必须是字符串数组');
     }
-    const cfg = store.get();
-    const modelKeys = [];
-    for (const provider of cfg.providers || []) {
-      for (const model of provider.models || []) {
-        if (model && model.id) modelKeys.push(provider.id + '::' + model.id);
-      }
-    }
-    for (const model of ctx.models().filter((item) => item.remote)) if (model.orderKey) modelKeys.push(model.orderKey);
-    const validKeys = new Set(modelKeys);
-    const next = [];
-    for (const key of orderKeys) {
-      if (validKeys.has(key) && !next.includes(key)) next.push(key);
-    }
-    for (const key of modelKeys) if (!next.includes(key)) next.push(key);
-    store.update((draft) => { draft.modelOrder = next; });
-    ctx.log({ level: 'info', msg: '模型顺序已批量更新' });
-    return afterChange();
+    const next = orderModels(modelOrderProviders(store.get()), orderKeys).map(({ key }) => key);
+    store.update((draft) => { setClientModelOrder(draft, client, next); });
+    ctx.log({ level: 'info', msg: client + ' 模型顺序已批量更新' });
+    return client === 'codex' ? afterChange() : publish();
   });
-
 
   const isCodexEnabledModel = (model) => Boolean(
     model && model.enabled !== false && (!Array.isArray(model.assignedClients) || model.assignedClients.includes('codex')),
@@ -935,14 +940,14 @@ function registerIpc(deps) {
 
   function saveClientScopeChange(next, { codexScopeMayChange = true } = {}) {
     const previousCodex = next.inject.enabled && codexScopeMayChange
-      ? ctx.models().filter(isCodexEnabledModel)
+      ? ctx.models('codex').filter(isCodexEnabledModel)
       : null;
     let models;
     let disabledInjection = false;
     let syncingInjection = false;
     try {
       store.transaction(next, () => {
-        models = ctx.models();
+        models = ctx.models('codex');
         const codexModels = models.filter(isCodexEnabledModel);
         const validFor = (client, slug) => models.some((m) => m.slug === slug && m.enabled !== false
           && (!Array.isArray(m.assignedClients) || m.assignedClients.includes(client)));
@@ -1152,6 +1157,7 @@ function registerIpc(deps) {
           d.gateway.enabled = cfg.gateway.enabled;
           d.gateway.port = cfg.gateway.port;
           d.gateway.host = cfg.gateway.host;
+          d.gateway.token = cfg.gateway.token;
         });
         ctx.log({ level: 'error', msg: `网关启动失败，已回滚设置: ${err.message}` });
         throw err;
@@ -1161,6 +1167,7 @@ function registerIpc(deps) {
       ctx.log({ level: 'warn', msg: '网关已停止' });
     }
 
+    await syncAntigravityAfterGatewayChange(cfg.gateway);
     if (store.get().inject.enabled) {
       // 端口变了要同步 base_url
       try {

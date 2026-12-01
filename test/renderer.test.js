@@ -264,7 +264,8 @@ test('preload 暴露的每个 API 键都在渲染层被调用过', () => {
   const sources = allRendererJs();
   for (const key of keys) {
     // 保留兼容 API：排序走批量拖动，本地模型全局启停随提供商表单保存。
-    if (key === 'moveModel' || key === 'setModelEnabled') continue;
+    // 兼容旧版 Orca API；现有 UI 使用统一的网关唤起入口。
+    if (key === 'moveModel' || key === 'setModelEnabled' || key === 'restartOrca') continue;
     const hit = sources.find((s) => new RegExp(`\\b${key}\\b`).test(s.src));
     assert.ok(hit, `window.gptplus.${key} 没有任何界面代码调用（漏接 API）`);
   }
@@ -686,6 +687,54 @@ test('松手提交的顺序与拖动预览里行让位显示的顺序一致', as
     for (const delta of [-130, -80, -30, -24, 0, 24, 30, 80, 130]) {
       await runCase(delta);
     }
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity and Orca drag their own order without setting the Codex relaunch flag', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    const modelsMod = await import(pathToFileURL(path.join(tmp, 'views', 'models.js')).href);
+    installFakeDom();
+    window.requestAnimationFrame = () => 0;
+    window.cancelAnimationFrame = () => {};
+    const state = fixtureState();
+    state.relaunchNeeded = false;
+    const [a, b, c] = state.models.map((m) => `${m.providerId}::${m.modelId}`);
+    const [slugA, , slugC] = state.models.map((m) => m.slug);
+    const codexModels = state.models;
+    state.status.modelOrders = { codex: [a, b, c], antigravity: [c], orca: [] };
+    state.status.modelOrderFallback = [c, b, a];
+    const ctx = makeCtx(appMod, state);
+    const saved = [];
+    ctx.api.reorderModels = async (patch) => { saved.push(patch); return state.status; };
+    for (const [client, before, after] of [
+      ['antigravity', [c, b, a], [b, a, c]],
+      ['orca', [c, b, a], [b, a, c]],
+    ]) {
+      const root = modelsMod.renderModels(ctx, client);
+      const rows = root.find('tbody-row');
+      assert.deepEqual(rows.map((row) => row.dataset.orderKey), before);
+      const select = root.find('wb-default-select')[0];
+      assert.deepEqual(select.children.map((option) => option.value), ['', slugC, slugA]);
+      rows.forEach((row, index) => {
+        row.classList.add('tbody-row');
+        row.getBoundingClientRect = () => ({ top: 100 + index * 50, left: 0, width: 600, height: 50 });
+      });
+      rows[0].find('model-drag-handle')[0].listeners.pointerdown[0]({ button: 0, pointerId: 7, clientY: 125 });
+      await root.find('table')[0].listeners.pointerup[0]({ pointerId: 7, clientY: 245 });
+      assert.deepEqual(saved.at(-1), { client, orderKeys: after });
+      assert.deepEqual(state.status.modelOrders[client], after);
+      assert.deepEqual(select.children.map((option) => option.value), ['', slugA, slugC]);
+      assert.equal(state.models, codexModels);
+      assert.equal(state.relaunchNeeded, false);
+    }
+    assert.deepEqual(state.status.modelOrders.codex, [a, b, c]);
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -2219,7 +2268,7 @@ test('三个客户端先展示连接总览，再显示本机设置与分区管�
     for (const [view, render, label, primaryActions] of [
       ['codex', 'renderCodex', 'Codex 网关通道', ['重启 ChatGPT', '还原注入']],
       ['antigravity', 'renderAntigravity', 'Antigravity 网关通道', ['选目录启动 agy']],
-      ['orca', 'renderOrca', 'Orca 网关通道', ['唤起 Orca', '以网关模式重启 Orca']],
+      ['orca', 'renderOrca', 'Orca 网关通道', ['唤起 Orca']],
     ]) {
       const module = await import(pathToFileURL(path.join(tmp, 'views', `${view}.js`)).href);
       const ctx = makeCtx(app, fixtureState({ view }));
@@ -4491,7 +4540,7 @@ test('Antigravity 本机设置可保存或清空自动压缩阈值', async () =>
     const input = byAttr(root.children[2], 'aria-label', '自动压缩阈值')[0];
     assert.ok(input);
     assert.equal(input.value, '120K');
-    assert.match(root.children[2].allText(), /下次.*网关模式/);
+    assert.match(root.children[2].allText(), /Windows 当前用户环境变量.*新开的终端/);
     const save = buttonsWithText(root.children[2], '保存阈值')[0];
     input.value = '80%';
     await save.listeners.click[0]();
@@ -4563,4 +4612,100 @@ test('Antigravity 与 Orca 模型页共用每个模型的上下文窗口，不�
     delete globalThis.navigator;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('Orca renders one primary launch action and confirms only before switching a running plain session', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, orca] = await Promise.all([load('app.js'), load('views/orca.js')]);
+    installFakeDom();
+    const ctx = makeCtx(app, fixtureState({ view: 'orca' }));
+    const root = new FakeNode('main');
+    const actions = new FakeNode('div');
+    const clickAction = (node, text) => buttonsWithText(node, text)[0].listeners.click[0]();
+    const calls = [];
+    ctx.api.openOrca = async () => { calls.push('ordinary'); return { activated: true }; };
+    ctx.api.openOrcaGateway = async ({ allowRestart } = {}) => {
+      calls.push(allowRestart === true ? 'confirmed' : 'direct');
+      return { activated: true, restarted: allowRestart === true };
+    };
+    ctx.api.openOrcaFolder = async () => { calls.push('folder'); return { ok: true }; };
+    ctx.api.getOrcaStatus = async () => ctx.state.orcaRuntime || ({ installed: true, running: true, gatewayMounted: false });
+    const draw = (enabled, runtime) => {
+      ctx.state.status.orca = { enabled };
+      ctx.state.orcaRuntime = runtime;
+      ctx._calls.length = 0;
+      calls.length = 0;
+      orca.renderOrca(root, ctx, actions);
+      assert.equal(root.find('client-overview-actions')[0].findTag('button').length, 2, 'one switch and one launch button');
+      return root.find('client-overview-actions')[0];
+    };
+    let controls = draw(false, { installed: true, executable: 'orca.exe' });
+    await clickAction(controls, '唤起 Orca');
+    await clickAction(root, '打开所在目录');
+    assert.deepEqual(calls, ['ordinary', 'folder']);
+    for (const runtime of [{ running: false }, { running: true, gatewayMounted: true }, { running: true, launchedWithGateway: true }]) {
+      controls = draw(true, { installed: true, ...runtime });
+      await clickAction(controls, '以网关模式唤起 Orca');
+      assert.deepEqual(calls, ['direct']);
+      assert.equal(ctx._calls.filter(([type]) => type === 'openModal').length, 0);
+    }
+    controls = draw(true, undefined); // Must check status if there is no cached result (e.g. Home page).
+    await clickAction(controls, '以网关模式唤起 Orca');
+    assert.deepEqual(calls, []);
+    const modals = ctx._calls.filter(([type]) => type === 'openModal');
+    assert.equal(modals.length, 1);
+    assert.match(modals[0][1].allText(), /保存会话与终端任务/);
+    await clickAction(modals[0][1], '确认切换并唤起');
+    assert.deepEqual(calls, ['confirmed']);
+    ctx.state.gateway = { running: false };
+    controls = draw(true, { installed: true, running: false });
+    const button = buttonsWithText(controls, '以网关模式唤起 Orca')[0];
+    assert.equal(button.disabled, true);
+    assert.equal(button.getAttribute('title'), '本地网关未运行');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity overview distinguishes global environment injection from the directory shortcut', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
+    const [app, agy] = await Promise.all([load('app.js'), load('views/antigravity.js')]);
+    installFakeDom();
+    const ctx = makeCtx(app, fixtureState({ view: 'antigravity' }));
+    const root = new FakeNode('main');
+    const actions = new FakeNode('div');
+    ctx.state.status.antigravity = { enabled: true };
+    ctx.state.agyRuntime = { installed: true, version: '1.2.3', envInjected: true };
+    agy.renderAntigravity(root, ctx, actions);
+    assert.match(root.allText(), /全局环境已写入任意终端启动直连/);
+    assert.match(root.allText(), /本地网关 \(\/antigravity\)/);
+    assert.equal(buttonsWithText(root, '选目录启动 agy').length, 1);
+    ctx.state.status.antigravity.enabled = false;
+    agy.renderAntigravity(root, ctx, actions);
+    assert.match(root.allText(), /全局环境未写入官方直连/);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('底部状态栏采用可点击的清晰链路胶囊并统一展示 Codex / Antigravity / Orca 状态', () => {
+  const appSrc = read(APP);
+  const cssSrc = read(CSS);
+  assert.match(appSrc, /flow-pill flow-provider[\s\S]*navigate\('providers'\)/, '资源池胶囊应支持点击跳转提供商页');
+  assert.match(appSrc, /flow-pill flow-gateway[\s\S]*navigate\('settings'\)/, '网关胶囊应支持点击跳转设置页');
+  assert.match(appSrc, /\['codex',\s*'Codex'[\s\S]*\['antigravity',\s*'Antigravity'[\s\S]*\['orca',\s*'Orca'/, '底栏客户端胶囊应统一展示 Codex、Antigravity 与 Orca');
+  assert.match(appSrc, /flow-pill flow-client[\s\S]*navigate\(id\)/, '客户端胶囊应支持点击直达对应客户端页');
+  assert.doesNotMatch(appSrc, /class:\s*'flow-key',\s*text:\s*'ChatGPT'/, '底栏不应残留旧版 ChatGPT 客户端名称');
+  assert.match(cssSrc, /\.flow-pill\s*\{/, 'styles.css 应定义 .flow-pill 胶囊样式');
+  assert.match(cssSrc, /\.flow-clients\s*\{/, 'styles.css 应定义 .flow-clients 容器样式');
 });

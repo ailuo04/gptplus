@@ -21,7 +21,7 @@ const MAX_SECURE_SECRET_BYTES = 1024 * 1024;
 
 const DEFAULT_PROXY_MODE = 'system';
 const { DEFAULT_SYNC_INTERVAL_MINUTES, MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES, randomPeerId } = require('./peer-sharing.js');
-const { normalizeClientIds } = require('./model-utils.js');
+const { CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
 const { normalizeAgyContextWindows } = require('./antigravity-models.js');
 
 function deepCopy(value) {
@@ -142,6 +142,11 @@ function normalizeModelOrder(raw) {
     out.push(key);
   }
   return out;
+}
+
+function normalizeModelOrders(raw, legacy) {
+  const src = isPlainObject(raw) ? raw : {};
+  return Object.fromEntries(CLIENT_IDS.map((id) => [id, normalizeModelOrder(src[id] ?? legacy)]));
 }
 
 function normalizeSharing(raw) {
@@ -325,6 +330,7 @@ function normalizeConfig(raw) {
   }
 
   const version = Number(src.version);
+  const modelOrders = normalizeModelOrders(src.modelOrders, src.modelOrder);
   return {
     version: Number.isFinite(version) && version > 0 ? version : CONFIG_VERSION,
     theme: normalizeTheme(src.theme),
@@ -339,7 +345,8 @@ function normalizeConfig(raw) {
     },
     modelLimits: normalizeModelLimits(src.modelLimits),
     updates: normalizeUpdateSettings(src.updates),
-    modelOrder: normalizeModelOrder(src.modelOrder),
+    modelOrder: modelOrders.codex,
+    modelOrders,
     inject: {
       enabled: inj.enabled === true,
       catalogPath:
@@ -729,7 +736,8 @@ function createStore({ configPath, secretStorage = null } = {}) {
       const rawConfig = decoded.config;
       const hasPeerSchema = isPlainObject(rawConfig) && Object.prototype.hasOwnProperty.call(rawConfig, 'sharing')
         && Object.prototype.hasOwnProperty.call(rawConfig, 'remoteSync');
-      migrationPending = decoded.migrated || !hasPeerSchema;
+      const hasModelOrders = CLIENT_IDS.every((id) => Array.isArray(rawConfig?.modelOrders?.[id]));
+      migrationPending = decoded.migrated || !hasPeerSchema || !hasModelOrders;
       if (migrationPending) {
         // 旧版本配置可能含明文凭据；成功读取后立即改写为系统安全存储格式。
         persist();
@@ -893,6 +901,7 @@ module.exports = {
   normalizeAgyAutoCompactThreshold,
   normalizeUpdateSettings,
   normalizeModelOrder,
+  normalizeModelOrders,
   normalizePlugins,
   DEFAULT_THEME,
   DEFAULT_PROXY_MODE,

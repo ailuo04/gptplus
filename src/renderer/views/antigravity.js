@@ -17,7 +17,7 @@ function autoCompactSetting(ctx, config) {
   return el('div', { class: 'setting' }, [
     el('div', { class: 'setting-main' }, [
       el('div', { class: 'setting-title', text: '自动压缩阈值' }),
-      el('div', { class: 'setting-desc', text: '留空使用默认值。下次从 gpt++ 以网关模式启动时生效，可用 /context 查看；不会改变上下文窗口。' }),
+      el('div', { class: 'setting-desc', text: '留空使用默认值。网关通道开启时会同步到 Windows 当前用户环境变量；从新开的终端直接启动 agy 或从 gpt++ 启动均生效，可用 /context 查看。' }),
     ]),
     el('div', { class: 'setting-ctl' }, [input, clientButton(ctx, '保存阈值', async () => {
       const next = await ctx.api.setAgyAutoCompact(input.value);
@@ -33,17 +33,17 @@ export function renderAntigravity(root, ctx, actions) {
   const runtime = state.agyRuntime;
   const agyConfig = state.status?.antigravity || {};
   const enabled = agyConfig.enabled;
-  const alive = runtime?.running;
-  const info = !runtime ? '尚未探测' : alive ? `PID ${runtime.pid} · ${runtime.gatewayMode ? '网关模式' : '官方模式'}` : runtime.error ? null : '未由 gpt++ 启动';
+  const envInjected = enabled && runtime?.envInjected;
   actions.replaceChildren(clientButton(ctx, '刷新', () => ctx.reload('antigravity'), { icon: 'refresh' }));
   root.replaceChildren(
     clientOverview(ctx, {
       target: 'antigravity', enabled, description: '/antigravity',
       actions: [clientButton(ctx, '选目录启动 agy', () => launchAgy(ctx), { icon: 'play', tone: 'btn-accent', disabled: runtime?.installed === false })],
       metrics: [
-        { label: '会话状态', chip: { text: alive ? '运行中' : runtime?.installed === false ? '未安装' : runtime?.installed ? '就绪' : '未确认', tone: alive ? 'chip-ok' : runtime?.installed === false ? 'chip-warn' : '' }, value: info },
+        { label: '全局环境', chip: { text: envInjected ? '已写入' : '未写入', tone: envInjected ? 'chip-ok' : '' },
+          value: envInjected ? runtime.running ? `PID ${runtime.pid}` : '任意终端启动直连' : enabled ? '未确认用户环境' : '官方直连' },
         { label: 'CLI 版本', value: runtime?.version ? `v${runtime.version}` : (runtime?.installed ? '已安装' : '—'), mono: !!runtime?.version },
-        { label: '下次启动路由', value: enabled ? '本地网关 (/antigravity)' : '官方直连 (不改登录态)' },
+        { label: '网关路由', value: enabled ? '本地网关 (/antigravity)' : '官方直连 (不改登录态)' },
       ],
       notice: runtime?.error ? el('p', { class: 'client-empty', text: runtime.error }) : null,
     }),
