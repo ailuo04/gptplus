@@ -1,6 +1,7 @@
 // 共享设置：网关、对等共享、软件更新与数据位置。
 
 import { createSelectPicker } from '../app.js';
+import { clientPanel, clientPathBar, clientButton } from './client-ui.js';
 
 const viewState = {
   portDraft: null,
@@ -40,11 +41,31 @@ export function renderSettings(root, ctx, actions) {
   );
 
   root.replaceChildren(
-    updateCard(ctx),
     gatewayCard(ctx, { gateway, codex }),
+    systemCard(ctx),
     peerSummaryCard(ctx, peer),
-    aboutCard(ctx, { gateway, codex, inject, paths }),
+    updateCard(ctx, aboutCard(ctx, { gateway, codex, inject, paths })),
   );
+}
+
+function systemCard(ctx) {
+  const { el, state } = ctx;
+  return clientPanel(ctx, '系统与开机自启动', [
+    el('div', { class: 'setting' }, [
+      el('div', { class: 'setting-main' }, [el('div', { class: 'setting-title', text: '启动目标' }),
+        el('div', { class: 'setting-desc', text: '控制 Windows 登录后启动的应用。' })]),
+      ctx.renderStartupControl?.(),
+    ]),
+    el('div', { class: 'setting' }, [
+      el('div', { class: 'setting-main' }, [el('div', { class: 'setting-title', text: '界面主题' }),
+        el('div', { class: 'setting-desc', text: '也可以从底部状态栏快速切换。' })]),
+      el('div', { class: 'settings-segments', attrs: { role: 'group', 'aria-label': '界面主题' } },
+        [['dark', '深色'], ['light', '浅色'], ['system', '跟随系统']].map(([theme, label]) => el('button', {
+          class: 'btn btn-sm', type: 'button', attrs: { 'aria-pressed': String((state.theme || 'dark') === theme) },
+          on: { click: () => ctx.saveThemePreference(theme) }, text: label,
+        }))),
+    ]),
+  ]);
 }
 
 function peerSummaryCard(ctx, peer) {
@@ -304,7 +325,7 @@ function updateSummary(ctx, update) {
   ]);
 }
 
-function updateCard(ctx) {
+function updateCard(ctx, pathsSection) {
   const { el, icon, state } = ctx;
   const update = state.update || {};
   const current = update.currentVersion || (state.status && state.status.appVersion) || '0.0.0';
@@ -338,7 +359,7 @@ function updateCard(ctx) {
   return el('section', { class: 'card' }, [
     el('header', { class: 'card-head' }, [
       icon('download', 14),
-      el('span', { class: 'card-title', text: '软件更新' }),
+      el('span', { class: 'card-title', text: '软件更新与数据位置' }),
       el('span', { class: 'chip ' + (pending ? 'chip-warn' : update.status === 'latest' ? 'chip-ok' : ''), text: `当前 v${current}` }),
       el('span', { class: 'card-desc', text: '点击更新后自动安装并重新打开' }),
     ]),
@@ -382,6 +403,7 @@ function updateCard(ctx) {
         ? el('div', { class: 'hint-error', text: '请检查网络连接后再次点击“检查更新”。' })
         : null,
       rollbackCard(ctx),
+      pathsSection,
     ]),
   ]);
 }
@@ -629,53 +651,50 @@ function gatewayCard(ctx, { gateway, codex }) {
   return el('section', { class: 'card' }, [
     el('header', { class: 'card-head' }, [
       icon('server', 14),
-      el('span', { class: 'card-title', text: '本地网关' }),
-      el('span', { class: 'card-desc', text: '把 ChatGPT 的请求转发到你添加的提供商' }),
+      el('h2', { class: 'card-title', text: '本地转发网关与网络' }),
     ]),
-    el('div', {}, rows),
+    el('div', { class: 'card-body settings-rows' }, [
+      ...rows,
+      el('div', { class: 'setting' }, [
+        el('div', { class: 'setting-main' }, [el('div', { class: 'setting-title', text: '上游网络' }),
+          el('div', { class: 'setting-desc', text: '应用于连接提供商和对等端，不重启网关。' })]),
+        ctx.renderNetworkControl?.(),
+      ]),
+    ]),
   ]);
 }
 
 
 // ============ 关于 ============
+function openCodexFile(action) {
+  return async () => {
+    const result = await action();
+    if (!result.ok) throw new Error(result.error || '打开文件失败');
+  };
+}
+
 function aboutCard(ctx, { gateway, codex, inject, paths }) {
-  const { el, icon, state } = ctx;
+  const { el, state } = ctx;
   const version = (state.status && state.status.appVersion) || '0.0.0';
   const modelCount = (state.models || []).length;
   const configPath = paths.configPath || '~/.gptplus/config.json';
   const backupDir = paths.backupDir || '~/.gptplus/backups/';
-  return el('section', { class: 'card' }, [
-    el('header', { class: 'card-head' }, [
-      icon('info', 14),
-      el('span', { class: 'card-title', text: '关于与数据位置' }),
-    ]),
-    el('div', { class: 'card-body' }, [
+  return el('section', { class: 'settings-data' }, [
+    el('h3', { class: 'card-title', text: '数据位置 · v' + version }),
+    el('div', { class: 'settings-data-paths' }, [
       el('div', { class: 'path-list' }, [
-        el('div', { class: 'path-row' }, [
-          el('span', { class: 'path-key', text: 'gpt++ 版本' }),
-          el('span', { class: 'path-val', text: `v${version}` }),
-          el('span', {}),
-        ]),
-        el('div', { class: 'path-row' }, [
-          el('span', { class: 'path-key', text: '配置文件' }),
-          el('span', { class: 'path-val', title: configPath, text: configPath }),
-          el('span', {}),
-        ]),
-        el('div', { class: 'path-row' }, [
-          el('span', { class: 'path-key', text: '备份目录' }),
-          el('span', { class: 'path-val', title: backupDir, text: backupDir }),
-          el('span', {}),
-        ]),
-        el('div', { class: 'path-row' }, [
-          el('span', { class: 'path-key', text: '网关地址' }),
-          el('span', { class: 'path-val', text: gateway.modelBase || '—' }),
-          el('span', {}),
-        ]),
+        clientPathBar(ctx, '应用配置', configPath),
+        clientPathBar(ctx, '模型目录', codex.catalogPath || inject.catalogPath),
+        clientPathBar(ctx, '备份目录', backupDir),
       ]),
       el('div', {
         class: 'hint',
         text: `当前：${modelCount} 个模型可注入、注入${inject.enabled ? '已开启' : '未开启'}、网关${gateway.running ? '运行中' : '未运行'}${codex.configExists === false ? ' · 还没找到 ~/.codex/config.toml（首次注入时会创建）' : ''}。API Key 与令牌只保存在本机配置文件里。`,
       }),
+      clientPathBar(ctx, 'Codex 文件', codex.configPath, [
+        clientButton(ctx, '打开 config.toml', openCodexFile(() => ctx.api.openCodexConfig())),
+        clientButton(ctx, '打开 AGENTS.md', openCodexFile(() => ctx.api.openCodexAgents())),
+      ]),
     ]),
   ]);
 }

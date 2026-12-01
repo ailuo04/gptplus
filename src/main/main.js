@@ -309,6 +309,7 @@ async function launchChatGptAtLogin(commandLine = process.argv) {
 }
 
 async function restoreChatGptPagePlugins() {
+  if (isSmoke) return; // 隔离截图不得挂接真实 ChatGPT 会话。
   const preferredPath = ctx?.store?.get?.()?.chatgpt?.executablePath || '';
   const imageName = preferredPath ? path.win32.basename(preferredPath) : undefined;
   if (ctx?.plugins?.isActive?.('usage-statusline')) {
@@ -363,19 +364,6 @@ async function refreshVoiceInputRuntime() {
 async function handlePluginChange(event) {
   const id = event?.plugin?.id;
   if (!ctx?.plugins || !id) return;
-
-  if (id === 'weixin') {
-    if (!ctx.plugins.isActive('weixin')) {
-      await ctx.weixinConnect?.stop?.({ persist: false });
-      return;
-    }
-    const cfg = ctx.store?.get?.()?.weixin || {};
-    if (cfg.enabled === true && String(cfg.token || '').trim()) {
-      const result = await ctx.weixinConnect?.autoStart?.();
-      if (result && result.ok === false) ctx.log?.({ level: 'warn', msg: `微信插件自动恢复失败: ${result.error}` });
-    }
-    return;
-  }
 
   if (id === 'usage-statusline') {
     stopChatGptBalanceBridge();
@@ -448,12 +436,12 @@ function createWindow() {
   };
 
   win = new BrowserWindow({
-    width: 1180,
-    height: 780,
+    width: isSmoke && process.argv.includes('--smoke-minimum') ? 940 : 1180,
+    height: isSmoke && process.argv.includes('--smoke-minimum') ? 620 : 780,
     minWidth: 940,
     minHeight: 620,
     // 原生窗口先用已保存主题的底色，避免页面加载期间出现黑色首帧。
-    backgroundColor: resolvedTheme === 'light' ? '#e9edf2' : '#07080a',
+    backgroundColor: resolvedTheme === 'light' ? '#f6f8fa' : '#0c0e12',
     show: false,
     // Windows 合成器在隐藏窗口首次提交 surface 时可能短暂使用黑色；透明度归零可以把这次提交隔离在不可见状态。
     opacity: 0,
@@ -499,12 +487,12 @@ function createWindow() {
       try {
         // 给渲染层的初始数据加载留出时间
         await new Promise((r) => setTimeout(r, 2500));
-        // --smoke-view codex|antigravity|orca|settings 切换页面后再抓取
+        // --smoke-view home|providers|codex|antigravity|orca|plugins|usage|settings 切换页面后再抓取
         const smokeView = argValue('--smoke-view');
         if (smokeView) {
           await win.webContents.executeJavaScript(`(() => {
             const byData = Array.from(document.querySelectorAll('[data-view]')).find((item) => item.dataset.view === ${JSON.stringify(smokeView)});
-            if (byData) { byData.click(); return 'data-view'; }
+            if (byData && byData.dataset.view !== 'clients') { byData.click(); return 'data-view'; }
             const client = ${JSON.stringify(smokeView)};
             if (['codex', 'antigravity', 'orca'].includes(client)) {
               document.querySelector('[data-view="clients"]')?.click();
@@ -545,10 +533,46 @@ function createWindow() {
             modelRows: Array.from(document.querySelectorAll('#view .client-models-card .cell-label-text'), (node) => node.textContent),
             switches: Array.from(document.querySelectorAll('#view [role="switch"]')).map((element) => element.getAttribute('aria-label')),
             navItems: Array.from(document.querySelectorAll('[data-nav], .nav-item, nav a, nav button')).map(e => (e.textContent||'').trim()).filter(Boolean),
+            dimensions: { width: window.innerWidth, height: window.innerHeight },
+            horizontalOverflow: ['view', 'nav', 'flow'].map((id) => document.getElementById(id))
+              .filter((node) => node && node.scrollWidth > node.clientWidth + 1).map((node) => node.id),
+            overflowingViewNodes: (() => {
+              const view = document.getElementById('view');
+              if (!view || view.scrollWidth <= view.clientWidth + 1) return [];
+              const edge = view.getBoundingClientRect().left + view.clientWidth;
+              return Array.from(view.querySelectorAll('*')).filter((node) => node instanceof HTMLElement && node.getBoundingClientRect().right > edge + 1)
+                .slice(0, 8).map((node) => node.className || node.tagName);
+            })(),
+            layoutIssues: (() => {
+              const issues = [];
+              const nodes = (selector) => Array.from(document.querySelectorAll(selector)).filter((node) => node.getClientRects().length);
+              const singleLine = '#view-actions .btn, .home-client-actions .btn, .client-overview-actions .btn, ' +
+                '.model-default-picker > span, .model-default-picker select, .model-filter-toolbar .check, ' +
+                '.usage-toolbar .select-picker-trigger, .usage-toolbar .select-picker-label, .usage-recent-head .select-picker-trigger';
+              for (const node of nodes(singleLine)) {
+                if (getComputedStyle(node).whiteSpace !== 'nowrap' || node.scrollHeight > node.clientHeight + 1 ||
+                    (node.tagName === 'BUTTON' && node.scrollWidth > node.clientWidth + 1)) {
+                  issues.push('single line: ' + (node.textContent.trim() || node.tagName));
+                }
+              }
+              const providerCards = nodes('#view .provider-list > .pcard');
+              if (providerCards.length && providerCards.some((card) => Math.abs(card.getBoundingClientRect().left - providerCards[0].getBoundingClientRect().left) > 1)) {
+                issues.push('provider cards not in one column');
+              }
+              for (const url of nodes('.pcard-url')) {
+                if (url.scrollWidth > url.clientWidth + 1) issues.push('provider URL clipped');
+              }
+              const windows = nodes('.client-models-card .model-context').map((node) => node.getBoundingClientRect());
+              if (windows.length && windows.some((rect) => Math.abs(rect.left - windows[0].left) > 1 || Math.abs(rect.width - windows[0].width) > 1)) {
+                issues.push('model context controls misaligned');
+              }
+              return issues;
+            })(),
             textLength: (app.innerText || '').length,
             text: (app.innerText || '').slice(0, 4000),
             buttons: Array.from(document.querySelectorAll('button')).map(b => (b.textContent||'').trim()).filter(Boolean).slice(0, 60),
             errors: Array.from(window.__gptplusErrors || []),
+            ready: document.documentElement.dataset.ready === '1',
             hasApi: typeof window.gptplus === 'object' && window.gptplus !== null,
             apiKeys: window.gptplus ? Object.keys(window.gptplus) : [],
           };
@@ -596,7 +620,6 @@ async function boot() {
   };
   ctx = await createContext({
     onStatus: (s) => broadcast('gptplus:status', s),
-    onWeixinStatus: (s) => broadcast('gptplus:weixin:status', s),
     appVersion: app.getVersion(),
     secretStorage,
     ...(isSmoke ? { clientHome: app.getPath('userData') } : {}),
@@ -605,8 +628,6 @@ async function boot() {
   ctx.plugins?.onChange?.((event) => {
     const publicEvent = event?.plugin?.id === 'custom-imagegen'
       ? { ...event, plugin: { ...event.plugin, imageStatus: ctx.imagegenSkill?.status?.() || null } }
-      : event?.plugin?.id === 'chatgpt-plugin-catalog'
-      ? { ...event, plugin: { ...event.plugin, catalogStatus: ctx.chatgptPluginRecovery?.status?.() || null } }
       : event;
     broadcast('gptplus:plugin:change', publicEvent);
     broadcast('gptplus:status', ctx.status());
@@ -661,16 +682,6 @@ async function boot() {
         at: Date.now(), level: 'error', msg: '网关自动启动失败: ' + err.message,
       });
     } finally {
-      // 微信连接开启且已有登录凭据时自动恢复长轮询；失败只记日志，不阻塞首屏。
-      if (ctx.plugins?.isActive?.('weixin')) {
-        void ctx.weixinConnect.autoStart().then((result) => {
-          if (result && result.ok === false) {
-            ctx.log({ level: 'warn', msg: `微信连接自动启动失败: ${result.error}` });
-          }
-        }).catch((err) => {
-          ctx.log({ level: 'warn', msg: `微信连接自动启动失败: ${err && err.message ? err.message : err}` });
-        });
-      }
       ctx.emitStatus?.();
       refreshTrayMenu();
     }
@@ -723,8 +734,6 @@ app.on('before-quit', () => {
   }
   try {
     ctx?.remoteSync?.stop?.();
-    ctx?.weixinConnect?.shutdown?.();
-    ctx?.taskMonitor?.stop?.();
     ctx?.gateway?.stopSync?.();
     stopUsageStatuslineBridge();
     ctx?.balanceRuntime?.stop?.();
@@ -741,11 +750,8 @@ process.on('uncaughtException', (err) => {
   const peerSecrets = (cfg.remoteSync?.connections || []).map((connection) => ({
     baseUrl: connection.baseUrl, apiKey: connection.authToken, headers: {},
   }));
-  const weixinSecrets = cfg.weixin && cfg.weixin.token
-    ? [{ baseUrl: cfg.weixin.baseUrl, apiKey: cfg.weixin.token, headers: {} }]
-    : [];
   const diagnostic = require('../core/redact.js').redactDiagnostic(
-    err && err.stack ? err.stack : String(err), [...(cfg.providers || []), ...peerSecrets, ...weixinSecrets],
+    err && err.stack ? err.stack : String(err), [...(cfg.providers || []), ...peerSecrets],
   );
   broadcast('gptplus:log', {
     at: Date.now(), level: 'error', msg: '未捕获异常: ' + diagnostic,

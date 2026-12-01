@@ -183,13 +183,6 @@ test('login launch keeps normal activation when no CDP plugin is active', async 
   assert.deepEqual(calls, [{ type: 'launch', preferredPath: null }]);
 });
 
-test('login launch uses the native personal marketplace without CDP when only catalog recovery is active', async () => {
-  const { api, calls, logs } = setup({ activePlugins: ['chatgpt-plugin-catalog'] });
-  await api.launch();
-  assert.deepEqual(calls, [{ type: 'launch', preferredPath: null }]);
-  assert.equal(logs.some((entry) => entry.level === 'warn'), false);
-});
-
 test('registering startup writes the Windows login marker and reads the same arguments', () => {
   const { api, calls, config } = setup({ enabled: false, target: 'gptplus' });
   const saved = api.set({ enabled: true, target: 'both' });

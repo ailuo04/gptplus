@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 const { readAuthenticodeSignature } = require('../tools/verify-signature.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -27,6 +28,45 @@ test('Windows 打包配置使用稳定 appId、安全的内部文件名，并且
   assert.equal(pkg.build.nsis.deleteAppDataOnUninstall, false);
   assert.ok(pkg.build.files.includes('src/**/*'));
   assert.equal(pkg.build.files.some((entry) => String(entry).includes('probe')), false);
+});
+
+test('Electron preload and main IPC agree on the streamlined client contract', async () => {
+  const { registerIpc } = require('../src/core/ipc.js');
+  const handlers = new Map();
+  registerIpc({ ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, ctx: { onLogEvent() {} } });
+  let api;
+  const invoke = async (channel) => {
+    assert.ok(handlers.has(channel), 'missing main IPC handler: ' + channel);
+    return channel;
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'src/main/preload.cjs'), 'utf8'), {
+    process: { argv: [] },
+    require(name) {
+      assert.equal(name, 'electron');
+      return {
+        contextBridge: { exposeInMainWorld: (name, value) => { if (name === 'gptplus') api = value; } },
+        ipcRenderer: { invoke },
+      };
+    },
+  });
+  const clients = {
+    getInject: 'inject:get', setInject: 'inject:set', getModelLimits: 'model-limits:get', setModelLimits: 'model-limits:set',
+    openCodexFolder: 'codex:open', relaunchChatGpt: 'chatgpt:relaunch', setClientChannel: 'client:channel-set',
+    getAgyStatus: 'client:agy-status', launchAgy: 'client:agy-launch', setAgyAutoCompact: 'client:agy-auto-compact',
+    setAgyContextWindow: 'client:agy-context-window', openAgyFolder: 'client:agy-open-folder',
+    getOrcaStatus: 'client:orca-status', pickOrcaExecutable: 'client:orca-executable', openOrca: 'client:orca-open',
+    restartOrca: 'client:orca-restart', setProviderClients: 'provider:clients:set', setModelClients: 'model:clients:set',
+    setClientDefaultModel: 'client:default-model:set',
+  };
+  for (const [method, suffix] of Object.entries(clients)) assert.equal(await api[method](), 'gptplus:' + suffix);
+  const retiredMethods = ['getCodexPreview', 'restoreCodexSnapshot', 'pickAgyWorkspace', 'getAgyDocument',
+    'saveAgyDocument', 'restoreAgySnapshot', 'syncAgyMcp', 'inspectOrca', 'setOrcaAgent', 'createOrcaChild', 'openOrcaWorkspace'];
+  const retiredChannels = ['codex-preview', 'codex-restore', 'workspace-pick', 'agy-doc', 'agy-save', 'agy-restore',
+    'agy-mcp-sync', 'orca-inspect', 'orca-agent', 'orca-child', 'orca-worktree-open'];
+  for (const method of retiredMethods) assert.equal(Object.hasOwn(api, method), false, method);
+  for (const suffix of retiredChannels) assert.equal(handlers.has('gptplus:client:' + suffix), false, suffix);
+  assert.equal(Object.keys(api).some((method) => /weixin/i.test(method)), false);
+  assert.equal([...handlers.keys()].some((channel) => channel.startsWith('gptplus:weixin:')), false);
 });
 
 test('release build requires signing and unsigned build is explicit', () => {

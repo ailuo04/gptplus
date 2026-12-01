@@ -3,8 +3,6 @@ import { createSelectPicker } from '../app.js';
 import {
   CLIENT_NAMES,
   CLIENT_ORDER,
-  normalizeClientList,
-  providerHasClient,
   modelHasClient,
   clientButton,
   clientSwitch,
@@ -12,8 +10,7 @@ import {
 import { launchAgy } from './antigravity.js';
 import { openOrca } from './orca.js';
 
-// 主页：把「提供商 → 本地网关 → 三路客户端」的接线放在首屏，
-// 下面接着是最近请求、今日流量、提供商清单和常用入口。所有数据都来自已有状态快照。
+// 总览使用状态快照展示本地网关、三路客户端和近期请求。
 
 const viewState = {
   injectBusy: false,
@@ -23,6 +20,7 @@ const viewState = {
 // 6 秒内再点一次才真正结束并重启客户端，避免在首屏误触直接关掉 ChatGPT。
 const RELAUNCH_CONFIRM_MS = 6000;
 const RELAUNCH_ACTION_TEXT = '重启 ChatGPT';
+const RELAUNCH_CARD_TEXT = '重启客户端';
 const RELAUNCH_CONFIRM_TEXT = '确认重启？';
 const RELAUNCH_BUSY_TEXT = '重启中…';
 const RELAUNCH_TITLE = '结束并重新启动 ChatGPT.exe，让它重新读取模型清单';
@@ -111,19 +109,14 @@ function chainState(ctx) {
   const inject = state.inject || status.inject || { enabled: false };
   // 快照可能还没拉全：数组为空时回落到主进程状态里的计数，避免首屏先报 0。
   const providerCount = providers.length || Number(status.providers) || 0;
-  const modelTotal = models.length || Number(status.models) || 0;
   const enabledModels = models.length
     ? models.filter((m) => m.enabled).length
     : Number(status.modelsEnabled) || 0;
   const clientScopedCounts = {};
-  const clientProviderCounts = {};
   for (const cid of CLIENT_ORDER) {
     clientScopedCounts[cid] = models.length
       ? models.filter((m) => m.enabled && modelHasClient(m, cid)).length
       : (typeof status.clientModels?.[cid] === 'number' ? status.clientModels[cid] : enabledModels);
-    clientProviderCounts[cid] = providers.length
-      ? providers.filter((p) => providerHasClient(p, cid)).length
-      : (typeof status.clientProviders?.[cid] === 'number' ? status.clientProviders[cid] : providerCount);
   }
   return {
     status,
@@ -132,307 +125,84 @@ function chainState(ctx) {
     gateway,
     inject,
     providerCount,
-    modelTotal,
     enabledModels,
     clientScopedCounts,
-    clientProviderCounts,
   };
 }
 
 export function renderHome(root, ctx, actions) {
-  const { el, icon, state, fmt } = ctx;
-
   actions.replaceChildren(
-    el('button', {
-      class: 'btn btn-ghost btn-sm',
-      type: 'button',
-      on: { click: () => ctx.reload('home') },
-    }, [icon('refresh', 13), el('span', { text: '刷新总览' })]),
-    codexSplitButton(ctx),
-    el('button', {
-      class: 'btn btn-primary',
-      type: 'button',
-      on: { click: () => ctx.openProviderForm(null) },
-    }, [icon('plus', 13), el('span', { text: '添加提供商' })]),
+    clientButton(ctx, '一键诊断', () => openHomeDiagnosis(ctx), { icon: 'activity' }),
+    clientButton(ctx, '添加提供商', () => ctx.openProviderForm(null), { icon: 'plus', tone: 'btn-primary' }),
   );
-
-  root.replaceChildren(
-    hero(ctx),
-    peerEntry(ctx),
-    el('div', { class: 'home-grid' }, [
-      recentCard(ctx),
-      trafficCard(ctx),
+  const { el, state } = ctx;
+  const snapshot = chainState(ctx);
+  const { gateway, providerCount, enabledModels, status } = snapshot;
+  const mode = (state.network || status.network)?.proxyMode === 'direct' ? '直连' : '系统代理';
+  const guidance = nextStep(ctx, snapshot);
+  root.replaceChildren(...[
+    el('section', { class: 'card gateway-strip', attrs: { 'aria-label': '本地网关' } }, [
+      el('div', { class: 'gateway-strip-state' }, [
+        el('span', { class: 'dot ' + (gateway.running ? 'dot-ok' : gateway.enabled ? 'dot-warn' : 'dot-off') }),
+        el('strong', { text: gateway.running ? '本地网关运行中' : gateway.enabled ? '本地网关未运行' : '本地网关未启用' }),
+        el('code', { class: 'mono muted ellipsis', text: (gateway.running ? gatewayAddress(gateway).replace(/\/v1\/?$/, '') : gatewayAddress(gateway)) || (gateway.port ? ':' + gateway.port : '—') }),
+      ]),
+      el('span', { class: 'hint gateway-strip-summary', text: `${providerCount} 个提供商 · ${enabledModels} 个启用模型 · ${mode}` }),
+      el('div', { class: 'gateway-strip-actions' }, [
+        clientButton(ctx, '管理提供商', () => ctx.navigate('providers'), { icon: 'box' }),
+        clientButton(ctx, '网关设置', () => ctx.navigate('settings'), { icon: 'server' }),
+      ]),
     ]),
-    el('div', { class: 'home-grid home-grid-lower' }, [
-      providersCard(ctx),
-      shortcutsCard(ctx),
-    ]),
-  );
+    guidance ? el('div', { class: 'home-next' + (guidance.blocking ? ' is-blocking' : ''), attrs: { role: guidance.blocking ? 'alert' : 'status' } }, [
+      ctx.icon('alert', 14), el('span', { class: 'grow home-next-text', text: guidance.text }),
+      el('button', { class: 'btn btn-sm home-next-action' + (guidance.blocking ? ' btn-danger' : ''), type: 'button',
+        title: guidance.title, on: { click: (event) => guidance.run(event?.currentTarget) },
+      }, [el('span', { text: guidance.action })]),
+    ]) : null,
+    el('div', { class: 'home-blades' }, CLIENT_ORDER.map((target) => channelCard(ctx, target, snapshot))),
+    el('div', { class: 'home-grid' }, [recentCard(ctx), trafficCard(ctx)]),
+  ].filter(Boolean));
 }
 
-function peerEntry(ctx) {
-  const { el, icon, state } = ctx;
-  const peer = state.peer || {};
-  const sharing = peer.sharing || {};
-  const remote = peer.remoteSync || {};
-  return el('section', { class: 'home-peer-entry' }, [
-    el('div', { class: 'home-peer-mark' }, [icon('plug', 17)]),
-    el('div', { class: 'home-peer-copy' }, [
-      el('span', { class: 'home-peer-title', text: '对等共享' }),
-      el('span', { class: 'home-peer-desc', text: '发布本机模型，或同步另一台电脑的模型；两种方式可同时使用。' }),
+function channelCard(ctx, target, snapshot) {
+  const { el, state } = ctx;
+  const { gateway, inject, status, clientScopedCounts } = snapshot;
+  const isCodex = target === 'codex';
+  const isAgy = target === 'antigravity';
+  const config = (isCodex ? inject : status[target]) || {};
+  const runtime = isAgy ? state.agyRuntime : state.orcaRuntime;
+  const label = isCodex ? 'Codex / ChatGPT' : isAgy ? 'Antigravity CLI' : 'Orca';
+  const route = isCodex ? '/v1' : '/' + target;
+  const live = !!config.enabled && !!gateway.running;
+  const statusText = isCodex ? (config.enabled ? '已注入' : '未注入')
+    : runtime?.installed === false ? '未安装' : isAgy && runtime?.version ? 'v' + runtime.version
+    : runtime?.running ? '在线' : runtime?.running === false ? '未运行' : '未确认';
+  const restart = () => el('button', { class: 'btn btn-sm home-client-restart', type: 'button', title: RELAUNCH_TITLE,
+    data: { relaunchLabel: RELAUNCH_CARD_TEXT },
+    on: { click: (event) => restartChatGpt(ctx, event?.currentTarget) } }, [el('span', { text: RELAUNCH_CARD_TEXT })]);
+  const quick = isCodex ? (config.enabled || state.relaunchNeeded ? restart() : clientButton(ctx, '+ 提供商',
+    () => ctx.openProviderForm(null, { defaultClients: ['codex'] })))
+    : isAgy ? clientButton(ctx, '启动 agy', () => launchAgy(ctx), { disabled: runtime?.installed === false })
+    : clientButton(ctx, '唤起 Orca', () => openOrca(ctx), { disabled: runtime?.installed === false });
+  return el('article', { class: `card home-blade client-${target}${config.enabled ? ' is-on' : ''}` }, [
+    el('div', { class: 'home-client-head' }, [
+      el('img', { attrs: { src: `./assets/clients/${target}.png`, alt: '', width: '26', height: '26' } }),
+      el('div', { class: 'grow' }, [el('h2', { text: label }), el('span', { class: 'hint mono', text: route + ' · ' + statusText })]),
+      clientSwitch(ctx, target, config.enabled, isCodex ? () => toggleInject(ctx, !config.enabled) : null),
     ]),
-    el('div', { class: 'home-peer-states' }, [
-      el('span', { class: 'chip ' + (sharing.enabled ? 'chip-ok' : ''), text: '共享' + (sharing.enabled ? '已开启' : '未开启') }),
-      el('span', { class: 'chip ' + (remote.enabled ? 'chip-ok' : ''), text: '自动同步' + (remote.enabled ? '已开启' : '未开启') }),
+    el('dl', { class: 'home-client-meta' }, [
+      el('dt', { text: '可用模型' }), el('dd', { text: clientScopedCounts[target] + ' 个' }),
+      el('dt', { text: '默认模型' }), el('dd', { class: 'mono ellipsis', title: config.defaultModel, text: config.defaultModel || '自动顺位' }),
     ]),
-    el('button', {
-      class: 'btn btn-sm btn-accent',
-      type: 'button',
-      on: { click: () => ctx.openPeerSettings() },
-    }, [icon('plug', 13), el('span', { text: '配置对等共享' })]),
-  ]);
-}
-
-// ============ 首屏：信号链路 ============
-function hero(ctx) {
-  const { el, icon, state, fmt } = ctx;
-  const s = chainState(ctx);
-  const { gateway, inject, providerCount, modelTotal, enabledModels, models } = s;
-  const injectOn = !!inject.enabled;
-  const gatewayRunning = !!gateway.running;
-  const agyOn = state.status?.antigravity?.enabled === true;
-  const orcaOn = state.status?.orca?.enabled === true;
-  const agy = state.agyRuntime;
-  const orca = state.orcaRuntime;
-
-  const healthy = providerCount > 0 && gatewayRunning && (injectOn || agyOn || orcaOn);
-  const started = providerCount > 0 || gateway.enabled || injectOn || agyOn || orcaOn;
-  const statusText = healthy ? '链路畅通' : started ? '等待接通' : '尚未配置';
-  const statusTone = healthy ? 'chip-ok' : started ? 'chip-warn' : '';
-
-  const lastWrite = state.status && state.status.codex && state.status.codex.lastWrite;
-  const networkMode = state.network && state.network.proxyMode === 'direct' ? '直连' : '系统代理';
-
-  const head = el('div', { class: 'home-hero-head' }, [
-    el('div', { class: 'home-hero-title-group' }, [
-      el('div', { class: 'home-hero-title' }, [
-        el('span', { class: 'wire-eyebrow', text: 'CLIENT ROUTING WORKBENCH' }),
-        el('strong', { text: '客户端独立工作台' }),
-      ]),
-      el('div', { class: 'home-hero-sub', text: '共用本地转发网关 · 按客户端独立绑定专属提供商、分发模型与默认模型' }),
-    ]),
-    el('div', { class: 'home-hero-status' }, [
-      el('button', { class: 'btn btn-sm btn-ghost', type: 'button', on: { click: () => openHomeDiagnosis(ctx) } }, [
-        icon('check', 12),
-        el('span', { text: '一键诊断' }),
-      ]),
-      el('span', {
-        class: `chip ${statusTone}`,
-        attrs: { role: 'status' },
-      }, [
-        el('span', { class: 'dot ' + (healthy ? 'dot-ok' : started ? 'dot-warn' : 'dot-off') }),
-        el('span', { text: statusText }),
-      ]),
-    ]),
-  ]);
-
-  const providerNode = chainNode(ctx, {
-    step: '1 · 提供商资源池',
-    tone: 'provider',
-    live: providerCount > 0,
-    dot: providerCount > 0 ? 'dot-ok' : 'dot-off',
-    value: `${providerCount} 个`,
-    detail: providerCount
-      ? `共 ${modelTotal} 个模型${models.some((m) => !m.enabled) ? ` · ${models.filter((m) => !m.enabled).length} 个已停用` : ' · 支持按客户端隔离绑定'}`
-      : '添加一个 Base URL 和 API Key 就能开始',
-    jumpLabel: '管理',
-    onJump: () => ctx.navigate('clients'),
-    plateKey: 'POOL',
-    plateVal: providerCount ? `${enabledModels}/${modelTotal} 已启用` : '待接入上游',
-  });
-
-  const gatewayNode = chainNode(ctx, {
-    step: '2 · 本地转发网关',
-    tone: 'gateway',
-    live: gatewayRunning,
-    pending: !gatewayRunning && !!gateway.enabled,
-    dot: gatewayRunning ? 'dot-ok' : gateway.enabled ? 'dot-warn' : 'dot-off',
-    value: gatewayRunning ? `运行中 :${gateway.port}` : gateway.enabled ? '已启用 · 未运行' : '未启用',
-    detail: gatewayRunning
-      ? gatewayAddress(gateway)
-      : gateway.enabled ? '已启用，但没有监听端口；到设置页启动它' : '三路客户端独立路由的本地入口 (/v1 · /antigravity · /orca)',
-    monoDetail: true,
-    jumpLabel: '设置',
-    onJump: () => ctx.navigate('settings'),
-    plateKey: 'PROTO',
-    plateVal: 'OpenAI / Anthropic',
-  });
-
-  const injectSwitch = el('button', {
-    class: 'switch client-switch client-codex home-chain-switch',
-    type: 'button',
-    role: 'switch',
-    disabled: viewState.injectBusy ? true : null,
-    attrs: {
-      'aria-checked': injectOn ? 'true' : 'false',
-      'aria-label': '注入模型到 ChatGPT 客户端',
-      'aria-busy': viewState.injectBusy ? 'true' : null,
-      title: injectOn ? '关闭注入，还原官方模型' : '把启用模型写入 ChatGPT 模型清单',
-    },
-    on: { click: () => void toggleInject(ctx, !injectOn) },
-  });
-
-  const codexLive = gatewayRunning && injectOn;
-  const agyLive = gatewayRunning && agyOn;
-  const orcaLive = gatewayRunning && orcaOn;
-  const codexModelsCount = s.clientScopedCounts.codex;
-  const agyModelsCount = s.clientScopedCounts.antigravity;
-  const orcaModelsCount = s.clientScopedCounts.orca;
-
-  const codexBlade = channelBlade(ctx, {
-    target: 'codex',
-    title: 'Codex / ChatGPT',
-    routeTag: '/v1',
-    enabled: injectOn,
-    live: codexLive,
-    badge: injectOn && state.relaunchNeeded ? { text: '待重启', warn: true } : null,
-    dot: codexLive ? 'dot-ok' : injectOn ? 'dot-warn' : 'dot-off',
-    stateText: injectOn ? `已注入 ${codexModelsCount} 个模型` : '未注入',
-    detail: injectOn
-      ? (state.relaunchNeeded ? '已写入 · 重启客户端生效' : '专属清单已写入 Codex 配置')
-      : '开启开关即可写入专属模型清单',
-    providerCount: s.clientProviderCounts.codex,
-    modelCount: codexModelsCount,
-    defaultModel: inject.defaultModel || '清单首个模型',
-    buttons: [
-      clientButton(ctx, '专属配置', () => ctx.navigate('codex'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
-      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['codex'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
-    ],
-    switchNode: injectSwitch,
-  });
-
-  const agyBlade = channelBlade(ctx, {
-    target: 'antigravity',
-    title: 'Antigravity CLI',
-    routeTag: '/antigravity',
-    enabled: agyOn,
-    live: agyLive,
-    badge: agy?.installed === false
-      ? { text: '未安装' }
-      : agy?.version ? { text: `v${agy.version}`, mono: true } : null,
-    dot: agyLive ? 'dot-ok' : agyOn ? 'dot-warn' : 'dot-off',
-    stateText: agy?.installed === false
-      ? '未安装 CLI'
-      : agyOn
-        ? (agy?.running && agy?.gatewayMode ? '网关会话运行中' : '网关接管已开启')
-        : '通道未开启',
-    detail: agy?.error || (agyOn ? '按需注入专属模型，不改官方登录态' : '保留官方登录态'),
-    providerCount: s.clientProviderCounts.antigravity,
-    modelCount: agyModelsCount,
-    defaultModel: state.status?.antigravity?.defaultModel || '自动顺位',
-    buttons: [
-      clientButton(ctx, '专属配置', () => ctx.navigate('antigravity'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
-      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['antigravity'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
-      clientButton(ctx, '启动 agy', () => launchAgy(ctx), {
-        icon: 'play', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
-        title: '选择目录并启动 agy.exe', disabled: agy?.installed === false,
-      }),
-    ],
-    switchNode: clientSwitch(ctx, 'antigravity', agyOn),
-  });
-
-  const orcaBlade = channelBlade(ctx, {
-    target: 'orca',
-    title: 'Orca',
-    routeTag: '/orca',
-    enabled: orcaOn,
-    live: orcaLive,
-    badge: orca?.installed === false
-      ? { text: '未安装' }
-      : orca?.installed
-        ? { text: `${orca.running ? '在线' : '离线'}${orca.version ? ` · v${orca.version}` : ''}`, mono: !!orca.version, ok: !!orca.running }
-        : null,
-    dot: orcaLive ? 'dot-ok' : orcaOn ? 'dot-warn' : 'dot-off',
-    stateText: orca?.installed === false
-      ? '未安装 Orca'
-      : orcaOn
-        ? (orca?.launchedWithGateway ? '网关环境已下发' : '网关通道已开启')
-        : '通道未开启',
-    detail: orca?.error || (orcaOn ? '独立模型路由与工作树协同' : '静默探测工作树与会话'),
-    providerCount: s.clientProviderCounts.orca,
-    modelCount: orcaModelsCount,
-    defaultModel: state.status?.orca?.defaultModel || '自动顺位',
-    buttons: [
-      clientButton(ctx, '专属配置', () => ctx.navigate('orca'), { icon: 'sliders', iconSize: 11, size: 'btn-xs', tone: 'btn-accent', className: 'home-blade-btn' }),
-      clientButton(ctx, '+ 提供商', () => ctx.openProviderForm(null, { defaultClients: ['orca'] }), { size: 'btn-xs', className: 'home-blade-btn' }),
-      clientButton(ctx, '唤起 Orca', () => openOrca(ctx), {
-        icon: 'external', iconSize: 11, size: 'btn-xs', className: 'home-blade-btn',
-        title: '显式唤起 Orca 桌面窗口', disabled: orca?.installed === false,
-      }),
-    ],
-    switchNode: clientSwitch(ctx, 'orca', orcaOn),
-  });
-
-  const linkA = chainLink(ctx, providerCount > 0 && gatewayRunning);
-  const next = nextStep(ctx);
-
-  const foot = el('div', { class: 'home-hero-foot' }, [
-    el('div', { class: 'home-hero-meta' }, [
-      el('span', { class: 'home-meta-item' }, [icon('plug', 12), el('span', { text: `上游网络 · ${networkMode}` })]),
-      el('span', { class: 'home-meta-sep', text: '·' }),
-      el('span', { class: 'home-meta-item' }, [
-        icon('code', 12),
-        el('span', {
-          text: lastWrite && lastWrite.ok
-            ? `最后写入 ${fmt.rel(lastWrite.at)}`
-            : injectOn ? '模型清单已写入 Codex 配置' : '尚未写入 Codex 配置',
-        }),
-      ]),
-    ]),
-    el('button', {
-      class: 'home-hero-link',
-      type: 'button',
-      on: { click: () => ctx.navigate('settings') },
-    }, [el('span', { text: healthy ? '查看网关设置' : '检查网关设置' }), icon('chevronDown', 12)]),
-  ]);
-
-  const nextButton = next
-    ? el('button', {
-        class: `btn btn-sm ${next.blocking ? 'btn-danger' : 'btn-warning'} home-next-action`,
-        type: 'button',
-        title: next.title || null,
-        // 按钮节点先建好再绑事件：run() 需要拿到自身来切换「确认 / 重启中」文案与忙碌态。
-        on: { click: () => void next.run(nextButton) },
-      }, [el('span', { text: next.action })])
-    : null;
-
-  const nextBar = next
-    ? el('div', { class: `home-next${next.blocking ? ' is-blocking' : ''}`, attrs: { role: next.blocking ? 'alert' : 'note' } }, [
-        icon('alert', 13),
-        el('span', { class: 'home-next-text', text: next.text }),
-        nextButton,
-      ])
-    : null;
-
-  return el('section', { class: 'home-hero', attrs: { 'aria-label': '接线总览' } }, [
-    head,
-    el('div', { class: 'home-workbench-layout' }, [
-      el('div', { class: 'home-infra-grid' }, [providerNode, linkA, gatewayNode]),
-      el('div', { class: 'home-blades-grid', attrs: { 'aria-label': '并联客户端通道' } }, [
-        codexBlade,
-        agyBlade,
-        orcaBlade,
-      ]),
-    ]),
-    nextBar,
-    foot,
+    el('p', { class: 'hint home-client-desc', text: !config.enabled ? '未接入本地网关' : !live ? '等待网关运行' :
+      (isCodex && state.relaunchNeeded ? '重启客户端后应用配置' : '已接入本地网关') }),
+    el('div', { class: 'home-client-actions' }, [clientButton(ctx, '配置', () => ctx.navigate(target), { tone: 'btn-accent' }), quick]),
   ]);
 }
 
-/** 链路没通时只告诉用户「下一步做哪一件事」，不在页面上罗列全部步骤。 */
-function nextStep(ctx) {
-  const s = chainState(ctx);
+function nextStep(ctx, s) {
   const { gateway, inject, providerCount, enabledModels } = s;
+  if (ctx.state.relaunchNeeded && gateway.running && inject.enabled) return restartGuidance(ctx);
   if (!providerCount) {
     return { text: '还没有提供商：先接入一个 Base URL 与 API Key。', action: '添加提供商', run: () => ctx.openProviderForm(null) };
   }
@@ -447,124 +217,18 @@ function nextStep(ctx) {
       ? { text: `${enabledModels} 个启用模型可用；选择上方要接通的客户端。`, action: '查看客户端', run: () => ctx.navigate('clients') }
       : { text: '没有已启用的模型：先在对应客户端启用至少一个。', action: '去启用模型', run: () => ctx.navigate('clients') };
   }
-  if (ctx.state.relaunchNeeded) {
-    // 这里必须真正重启客户端：配置已写入磁盘，但 ChatGPT 只在启动时读取一次，
-    // 仅打开客户端设置不会让新配置生效。
-    return {
-      text: '配置已修改，需要重启 ChatGPT 客户端后生效。',
-      action: RELAUNCH_ACTION_TEXT,
-      title: RELAUNCH_TITLE,
-      blocking: true,
-      run: (button) => restartChatGpt(ctx, button),
-    };
-  }
+  if (ctx.state.relaunchNeeded) return restartGuidance(ctx);
   return null;
 }
 
-function chainNode(ctx, { step, tone, live, pending, dot, value, detail, monoDetail, jumpLabel, onJump, plateKey, plateVal }) {
-  const { el } = ctx;
-  return el('div', { class: `home-chain-node home-upstream-node is-${tone}${live ? ' is-live' : ''}${pending ? ' is-pending' : ''}` }, [
-    el('div', { class: 'home-node-head' }, [
-      el('span', { class: 'home-chain-eyebrow', text: step }),
-      jumpLabel && onJump ? el('button', {
-        class: 'home-node-jump',
-        type: 'button',
-        on: { click: onJump },
-      }, [el('span', { text: `${jumpLabel} ›` })]) : null,
-    ]),
-    el('div', { class: 'home-chain-value' }, [
-      el('span', { class: `dot ${dot}` }),
-      el('span', { class: 'home-chain-main ellipsis', text: value }),
-    ]),
-    el('div', {
-      class: 'home-chain-detail' + (monoDetail && live ? ' is-mono ellipsis' : ''),
-      title: detail,
-      text: detail,
-    }),
-    plateKey ? el('div', { class: 'home-node-plate' }, [
-      el('span', { class: 'home-plate-key', text: plateKey }),
-      el('span', { class: 'home-plate-val ellipsis', text: plateVal }),
-    ]) : null,
-  ]);
+function restartGuidance(ctx) {
+  return {
+    text: '配置已修改，需要重启 ChatGPT 客户端后生效。',
+    action: RELAUNCH_ACTION_TEXT, title: RELAUNCH_TITLE, blocking: true,
+    run: (button) => restartChatGpt(ctx, button),
+  };
 }
 
-function channelBlade(ctx, {
-  target,
-  title,
-  routeTag,
-  enabled,
-  live,
-  badge,
-  dot,
-  stateText,
-  detail,
-  providerCount = 0,
-  modelCount = 0,
-  defaultModel = '',
-  buttons,
-  switchNode,
-}) {
-  const { el } = ctx;
-  return el('article', {
-    class: `home-blade client-${target}${enabled ? ' is-on' : ''}${live ? ' is-live' : ''}`,
-  }, [
-    el('header', { class: 'home-blade-top' }, [
-      el('img', {
-        class: 'home-blade-logo',
-        attrs: { src: `./assets/clients/${target}.png`, alt: '', width: '28', height: '28' },
-      }),
-      el('div', { class: 'home-blade-title-wrap' }, [
-        el('div', { class: 'home-blade-title-row' }, [
-          el('strong', { class: 'home-blade-name', text: title || CLIENT_NAMES[target] }),
-          badge ? el('span', {
-            class: 'home-blade-tag'
-              + (badge.mono ? ' mono' : '')
-              + (badge.warn ? ' is-warn' : '')
-              + (badge.ok ? ' is-ok' : ''),
-            text: badge.text,
-          }) : null,
-        ]),
-        el('span', { class: 'home-blade-route mono', text: `网关入口 ${routeTag}` }),
-      ]),
-      switchNode,
-    ]),
-    el('div', { class: 'home-blade-status-box' }, [
-      el('div', { class: 'home-blade-status-line' }, [
-        el('span', { class: `dot ${dot}` }),
-        el('span', { class: 'home-blade-state', text: stateText }),
-      ]),
-      el('div', { class: 'home-blade-detail ellipsis', title: detail, text: detail }),
-    ]),
-    el('div', { class: 'home-blade-metrics' }, [
-      el('div', { class: 'home-blade-metric' }, [
-        el('span', { class: 'home-blade-metric-k', text: '绑定提供商' }),
-        el('strong', { class: 'home-blade-metric-v mono', text: `${providerCount} 个` }),
-      ]),
-      el('div', { class: 'home-blade-metric' }, [
-        el('span', { class: 'home-blade-metric-k', text: '可用模型' }),
-        el('strong', { class: 'home-blade-metric-v mono', text: `${modelCount} 个` }),
-      ]),
-      el('div', { class: 'home-blade-metric is-wide' }, [
-        el('span', { class: 'home-blade-metric-k', text: '默认模型' }),
-        el('span', {
-          class: 'home-blade-metric-v mono ellipsis',
-          title: defaultModel,
-          text: defaultModel || '自动顺位',
-        }),
-      ]),
-    ]),
-    el('footer', { class: 'home-blade-actions' }, buttons || []),
-  ]);
-}
-
-function chainLink(ctx, live) {
-  const { el, icon } = ctx;
-  return el('div', { class: 'home-chain-link' + (live ? ' is-live' : ''), attrs: { 'aria-hidden': 'true' } }, [
-    icon('chevronDown', 14),
-  ]);
-}
-
-// Local checks are started when the dialog opens; the paid probe needs its own click.
 function openHomeDiagnosis(ctx) {
   const { el, icon, fmt } = ctx;
   const progress = el('div', { class: 'hint', attrs: { role: 'status' }, text: '正在检查本地网关、注入配置和模型目录…' });
@@ -741,7 +405,7 @@ function recentCard(ctx) {
 
 // ============ 今日流量 ============
 function trafficCard(ctx) {
-  const { el, icon, state, fmt } = ctx;
+  const { el, icon, state } = ctx;
   const now = Date.now();
   const todayKey = localDayKey(now);
   const settled = settledEntries(state);
@@ -749,12 +413,10 @@ function trafficCard(ctx) {
   const tokens = today.reduce((sum, entry) => sum + tokenTotal(entry), 0);
   const success = today.filter((entry) => Number(entry.status) >= 200 && Number(entry.status) < 300).length;
   const rate = today.length ? Math.round((success / today.length) * 100) : null;
-  const average = today.length
-    ? today.reduce((sum, entry) => sum + (Number(entry.ms) || 0), 0) / today.length
-    : 0;
-
-  const series = lastDays(settled, state.usageTrend, 7);
-  const max = Math.max(1, ...series.map((day) => day.tokens));
+  const persisted = (state.usageTrend || []).find((row) => row.day === todayKey);
+  const counts = Object.fromEntries(CLIENT_ORDER.map((client) => [client,
+    persisted?.clients?.[client]?.requests ?? today.filter((entry) => entry.client === client).length]));
+  const requestCount = Math.max(today.length, Number(persisted?.requests) || 0);
 
   const head = el('header', { class: 'card-head' }, [
     icon('activity', 14),
@@ -764,36 +426,22 @@ function trafficCard(ctx) {
 
   const body = el('div', { class: 'card-body home-traffic-body' }, [
     el('div', { class: 'home-traffic-main' }, [
-      el('span', { class: 'home-traffic-value nums', text: compactNumber(tokens) }),
+      el('span', { class: 'home-traffic-value nums', text: compactNumber(Math.max(tokens, Number(persisted?.tokens) || 0)) }),
       el('span', { class: 'home-traffic-unit', text: 'Token' }),
     ]),
     el('div', { class: 'home-traffic-metrics' }, [
-      metric(el, '请求', String(today.length)),
-      metric(el, '成功率', rate === null ? '—' : `${rate}%`),
-      metric(el, '平均耗时', today.length ? fmt.dur(average) : '—'),
+      metric(el, '请求', String(requestCount)),
+      metric(el, '成功率', rate === null || today.length !== requestCount ? '—' : `${rate}%`),
     ]),
-    el('div', {
-      class: 'home-spark',
-      attrs: { role: 'img', 'aria-label': '最近七天 Token 用量' },
-    }, series.map((day) => el('div', { class: 'home-spark-col' }, [
-      el('div', { class: 'home-spark-track' }, [
-        el('div', {
-          class: 'home-spark-bar' + (day.tokens > 0 ? '' : ' is-zero'),
-          style: { height: `${day.tokens > 0 ? Math.max(8, Math.round((day.tokens / max) * 100)) : 3}%` },
-          title: `${day.label} · ${compactNumber(day.tokens)} Token · ${day.requests} 次请求`,
-        }),
-      ]),
-      el('span', { class: 'home-spark-label', text: day.label }),
-    ]))),
-    today.length
-      ? el('div', { class: 'home-traffic-note', text: '统计来自网关终结记录，与使用量页一致' })
-      : el('div', { class: 'home-traffic-note is-empty', text: '今天还没有请求：在 ChatGPT 里发起一次对话即可看到流量' }),
+    el('div', { class: 'home-traffic-clients', attrs: { 'aria-label': '客户端调用分布' } }, CLIENT_ORDER.map((client) =>
+      el('span', { class: `chip client-${client}` }, [el('span', { class: 'client-lamp' }),
+        el('span', { text: CLIENT_NAMES[client] + ' ' + counts[client] })]))),
     el('div', { class: 'home-card-foot' }, [
       el('button', {
         class: 'btn btn-sm btn-ghost',
         type: 'button',
         on: { click: () => ctx.navigate('usage') },
-      }, [el('span', { text: '查看使用量' }), icon('chevronDown', 12)]),
+      }, [el('span', { text: '查看完整使用量 ›' }), icon('chevronDown', 12)]),
     ]),
   ]);
 
@@ -807,220 +455,6 @@ function metric(el, label, value) {
   ]);
 }
 
-/** 最近 N 天：优先用主进程趋势，缺日补零。 */
-function lastDays(settled, trend, days) {
-  const keys = [];
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const d = new Date(today);
-    d.setDate(d.getDate() - i);
-    keys.push({ key: localDayKey(d.getTime()), label: `${d.getMonth() + 1}/${d.getDate()}` });
-  }
-  const known = new Map();
-  if (Array.isArray(trend) && trend.length) {
-    for (const row of trend) known.set(String(row.day || ''), { tokens: row.tokens, requests: row.requests });
-  } else {
-    for (const entry of settled) {
-      const key = localDayKey(Number(entry.at));
-      const current = known.get(key) || { tokens: 0, requests: 0 };
-      current.tokens += tokenTotal(entry);
-      current.requests += 1;
-      known.set(key, current);
-    }
-  }
-  return keys.map(({ key, label }) => {
-    const row = known.get(key) || { tokens: 0, requests: 0 };
-    return { label, tokens: Number(row.tokens) || 0, requests: Number(row.requests) || 0 };
-  });
-}
-
-// ============ 提供商清单 ============
-function providersCard(ctx) {
-  const { el, icon, state } = ctx;
-  const providers = state.providers || [];
-  const visible = providers.slice(0, 4);
-  const totalModels = providers.reduce((sum, p) => sum + (p.models || []).length, 0);
-
-  const head = el('header', { class: 'card-head' }, [
-    icon('server', 14),
-    el('span', { class: 'card-title', text: '提供商' }),
-    el('span', { class: 'card-desc', text: providers.length ? `${providers.length} 个 · ${totalModels} 个模型` : '还没有接入任何接口' }),
-    el('span', { class: 'right' }),
-    el('button', {
-      class: 'btn btn-sm btn-ghost',
-      type: 'button',
-      on: { click: () => ctx.navigate('clients') },
-    }, [el('span', { text: '在客户端管理' })]),
-  ]);
-
-  const list = visible.length
-    ? el('ul', { class: 'home-provider-list' }, visible.map((provider) => {
-      const models = provider.models || [];
-      const enabled = models.filter((m) => m.enabled !== false).length;
-      const scopedClients = normalizeClientList(provider.clients);
-      return el('li', { class: 'home-provider-row' + (provider.enabled === false ? ' is-off' : '') }, [
-        el('span', { class: 'dot ' + (provider.enabled === false ? 'dot-off' : enabled ? 'dot-ok' : 'dot-warn') }),
-        el('div', { class: 'home-provider-main' }, [
-          el('div', { class: 'home-provider-title-line' }, [
-            el('span', { class: 'home-provider-name ellipsis', text: provider.name || '(未命名)' }),
-            el('span', { class: 'home-provider-clients' }, scopedClients.map((cid) => el('span', {
-              class: `client-mini-badge client-${cid}`,
-              text: cid === 'antigravity' ? 'AGY' : CLIENT_NAMES[cid],
-            }))),
-          ]),
-          el('span', { class: 'home-provider-url mono ellipsis', title: provider.baseUrl || '', text: provider.baseUrl || '未填写 Base URL' }),
-        ]),
-        el('span', { class: 'home-provider-count', text: `${enabled}/${models.length} 个模型` }),
-        el('button', {
-          class: 'btn btn-icon home-provider-edit',
-          type: 'button',
-          title: `编辑「${provider.name || '未命名'}」`,
-          attrs: { 'aria-label': `编辑提供商 ${provider.name || '未命名'}` },
-          on: { click: () => ctx.openProviderForm(provider.id) },
-        }, [icon('pencil', 13)]),
-      ]);
-    }))
-    : el('div', { class: 'home-provider-empty' }, [
-        el('span', { text: '还没有提供商。添加第一个接口后，模型会出现在这里并流向网关。' }),
-        el('button', {
-          class: 'btn btn-sm btn-primary',
-          type: 'button',
-          on: { click: () => ctx.openProviderForm(null) },
-        }, [icon('plus', 13), el('span', { text: '添加提供商' })]),
-      ]);
-
-  return el('section', { class: 'card home-providers' }, [head, list]);
-}
-
-// ============ 快捷入口 ============
-function shortcutsCard(ctx) {
-  const { el, icon, state } = ctx;
-  const gateway = state.gateway || (state.status && state.status.gateway) || {};
-  const address = gateway.running ? gatewayAddress(gateway) : '';
-
-  const action = (iconName, title, desc, onClick, disabled) => el('button', {
-    class: 'home-shortcut',
-    type: 'button',
-    disabled: disabled ? true : null,
-    on: { click: onClick },
-  }, [
-    el('span', { class: 'home-shortcut-icon' }, [icon(iconName, 14)]),
-    el('span', { class: 'home-shortcut-copy' }, [
-      el('span', { class: 'home-shortcut-title', text: title }),
-      el('span', { class: 'home-shortcut-desc', text: desc }),
-    ]),
-    el('span', { class: 'home-shortcut-arrow' }, [icon('chevronDown', 12)]),
-  ]);
-
-  return el('section', { class: 'card home-shortcuts' }, [
-    el('header', { class: 'card-head' }, [
-      icon('plug', 14),
-      el('span', { class: 'card-title', text: '快捷入口' }),
-    ]),
-    el('div', { class: 'home-shortcut-list' }, [
-      action('copy', '复制网关地址', address || '网关运行时可用', () => void ctx.copyText(address, '网关地址'), !address),
-      action('folder', '打开 Codex 配置目录', '查看模型清单与配置文件', () => void openCodexFolder(ctx)),
-      action('box', '管理注入的模型', '启停、排序与默认模型', () => ctx.navigate('codex')),
-      action('server', '网关与端口设置', '开关、端口、探活与还原注入', () => ctx.navigate('settings')),
-    ]),
-  ]);
-}
-
-async function openCodexFolder(ctx) {
-  try {
-    const res = await ctx.api.openCodexFolder();
-    if (res && res.ok) ctx.toast('已在资源管理器中打开 Codex 配置目录', 'ok');
-    else ctx.toast(`打开目录失败：${(res && res.error) || '未知错误'}`, 'error');
-  } catch (err) {
-    ctx.toastError(err, '打开 Codex 目录失败');
-  }
-}
-
-async function openCodexConfig(ctx) {
-  try {
-    const res = await ctx.api.openCodexConfig();
-    if (res && res.ok) ctx.toast('已用默认编辑器打开 Codex 配置文件', 'ok');
-    else ctx.toast(`打开配置文件失败：${(res && res.error) || '未知错误'}`, 'error');
-  } catch (err) {
-    ctx.toastError(err, '打开 Codex 配置文件失败');
-  }
-}
-
-async function openCodexAgents(ctx) {
-  try {
-    const res = await ctx.api.openCodexAgents();
-    if (res && res.ok) ctx.toast('已打开 AGENTS.md', 'ok');
-    else ctx.toast(`打开 AGENTS.md 失败：${(res && res.error) || '未知错误'}`, 'error');
-  } catch (err) {
-    ctx.toastError(err, '打开 AGENTS.md 失败');
-  }
-}
-
-// 右上角 Codex 入口：主按钮打开配置文件夹，右侧小箭头展开菜单，点菜单外或按 Esc 收起。
-function codexSplitButton(ctx) {
-  const { el, icon } = ctx;
-  let open = false;
-
-  const menuItem = (iconName, label, run) => el('button', {
-    class: 'codex-split-item',
-    type: 'button',
-    attrs: { role: 'menuitem' },
-    on: { click: () => { setOpen(false); run(); } },
-  }, [
-    icon(iconName, 12),
-    el('span', { class: 'codex-split-item-label', text: label }),
-  ]);
-
-  const menu = el('div', {
-    class: 'codex-split-menu',
-    attrs: { role: 'menu', 'aria-label': '选择打开 Codex 配置的方式' },
-  }, [
-    menuItem('folder', '打开配置文件夹', () => void openCodexFolder(ctx)),
-    menuItem('code', '打开配置文件', () => void openCodexConfig(ctx)),
-    menuItem('message', '打开 AGENTS.md', () => void openCodexAgents(ctx)),
-  ]);
-
-  const caret = el('button', {
-    class: 'codex-split-caret',
-    type: 'button',
-    attrs: { 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': '选择打开 Codex 配置的方式' },
-    on: { click: () => setOpen(!open) },
-  }, [icon('chevronDown', 12)]);
-
-  const wrapper = el('div', { class: 'codex-split' }, [
-    el('button', {
-      class: 'btn btn-ghost btn-sm codex-split-main',
-      type: 'button',
-      title: '默认打开 Codex 配置文件夹，右侧菜单可打开配置文件或 AGENTS.md',
-      on: { click: () => void openCodexFolder(ctx) },
-    }, [icon('folder', 13), el('span', { text: 'Codex 配置' })]),
-    caret,
-    menu,
-  ]);
-
-  function setOpen(next) {
-    open = next;
-    wrapper.classList.toggle('is-open', open);
-    caret.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) {
-      document.addEventListener('pointerdown', onOutside, true);
-      document.addEventListener('keydown', onKey, true);
-    } else {
-      document.removeEventListener('pointerdown', onOutside, true);
-      document.removeEventListener('keydown', onKey, true);
-    }
-  }
-  function onOutside(event) {
-    if (!wrapper.contains(event.target)) setOpen(false);
-  }
-  function onKey(event) {
-    if (event.key === 'Escape') setOpen(false);
-  }
-  return wrapper;
-}
-
-// ============ 动作 ============
 async function toggleInject(ctx, next) {
   if (viewState.injectBusy) return;
   const s = chainState(ctx);
@@ -1114,7 +548,7 @@ function setNextActionBusy(button, busy) {
   button.disabled = false;
   if (button.classList) button.classList.remove('is-busy');
   removeButtonAttr(button, 'aria-busy');
-  setNextActionLabel(button, RELAUNCH_ACTION_TEXT);
+  setNextActionLabel(button, button.dataset?.relaunchLabel || RELAUNCH_ACTION_TEXT);
   setNextActionTitle(button, RELAUNCH_TITLE);
 }
 
@@ -1134,7 +568,7 @@ function disarmRelaunchConfirm(restoreLabel = true) {
   if (!button) return;
   if (button.classList) button.classList.remove('is-confirming');
   if (restoreLabel && !relaunchBusy) {
-    setNextActionLabel(button, RELAUNCH_ACTION_TEXT);
+    setNextActionLabel(button, button.dataset?.relaunchLabel || RELAUNCH_ACTION_TEXT);
     setNextActionTitle(button, RELAUNCH_TITLE);
   }
 }

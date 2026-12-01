@@ -241,6 +241,7 @@ function normalizePlugins(raw) {
   const out = {};
   for (const [rawId, rawState] of Object.entries(src)) {
     const id = String(rawId || '').trim();
+    if (id === 'weixin' || id === 'chatgpt-plugin-catalog') continue;
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id) || !isPlainObject(rawState)) continue;
     out[id] = {
       installed: rawState.installed === true,
@@ -249,32 +250,6 @@ function normalizePlugins(raw) {
     };
   }
   return out;
-}
-
-/** 微信连接（iLink）：登录凭据、允许联系人、每联系人独立 Codex 会话的运行配置。 */
-function normalizeWeixin(raw, legacy = null) {
-  const hasOwnConfig = isPlainObject(raw);
-  const src = hasOwnConfig ? raw : {};
-  const old = isPlainObject(legacy) ? legacy : {};
-  const cleanText = (value, max) => String(value == null ? '' : value).trim().slice(0, max);
-  let baseUrl = cleanText(src.baseUrl, 300);
-  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) baseUrl = 'https://ilinkai.weixin.qq.com';
-  baseUrl = baseUrl.replace(/\/+$/, '');
-  const sandbox = ['workspace-write', 'danger-full-access'].includes(src.sandbox)
-    ? src.sandbox : 'read-only';
-  return {
-    enabled: src.enabled === true,
-    baseUrl,
-    token: cleanText(src.token, 1024),
-    accountId: cleanText(src.accountId, 256),
-    allowFrom: cleanText(src.allowFrom, 1024),
-    routeTag: cleanText(src.routeTag, 256),
-    // 首次升级时沿用旧 QQ 助手的工作目录 / Codex 路径，其它 QQ 配置直接丢弃。
-    workDir: cleanText(hasOwnConfig ? src.workDir : old.workspaceDir, 1024),
-    model: cleanText(src.model, 256),
-    sandbox,
-    codexPath: cleanText(hasOwnConfig ? src.codexPath : old.codexPath, 2048),
-  };
 }
 
 function normalizeProvider(raw, usedIds) {
@@ -390,7 +365,6 @@ function normalizeConfig(raw) {
     orca: {
       enabled: src.orca?.enabled === true,
       executablePath: typeof src.orca?.executablePath === 'string' ? src.orca.executablePath.trim() : '',
-      defaultAgent: src.orca?.defaultAgent === 'antigravity' ? 'antigravity' : 'codex',
       defaultModel:
         typeof src.orca?.defaultModel === 'string' && src.orca.defaultModel.trim()
           ? src.orca.defaultModel.trim()
@@ -402,7 +376,6 @@ function normalizeConfig(raw) {
     sharing: normalizeSharing(src.sharing),
     remoteSync: normalizeRemoteSync(src.remoteSync),
     plugins: normalizePlugins(src.plugins),
-    weixin: normalizeWeixin(src.weixin, src.qqbot),
     providers,
   };
 }
@@ -422,7 +395,6 @@ function defaultConfig() {
     sharing: normalizeSharing(null),
     remoteSync: normalizeRemoteSync(null),
     plugins: {},
-    weixin: normalizeWeixin(null),
     providers: [],
   });
 }
@@ -921,7 +893,6 @@ module.exports = {
   normalizeAgyAutoCompactThreshold,
   normalizeUpdateSettings,
   normalizeModelOrder,
-  normalizeWeixin,
   normalizePlugins,
   DEFAULT_THEME,
   DEFAULT_PROXY_MODE,

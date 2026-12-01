@@ -10,12 +10,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const { pathToFileURL } = require('node:url');
 
-const { createGateway, inlineWeixinImageUrls, isWeixinGatewayRequest, RING_SIZE } = require('../src/core/gateway/server.js');
+const { createGateway, RING_SIZE } = require('../src/core/gateway/server.js');
 const { ResponsesStream, buildResponseObject, estimateUsage, extractResponseEstimateText, generationSpeed, normalizeUsage, pipeResponsesSse } = require('../src/core/gateway/responses.js');
 const { slugify, parseSlug, createRouter } = require('../src/core/gateway/router.js');
 const openaiAdapter = require('../src/core/gateway/adapters/openai.js');
@@ -617,9 +613,9 @@ const SAMPLE_PROVIDER = {
   ],
 };
 
-async function withGateway({ providers = [SAMPLE_PROVIDER], gatewayPatch = {}, logs = [], taskObserver = null, paths = null, usageLive = null, retryBudgetMs, maxRetries } = {}) {
+async function withGateway({ providers = [SAMPLE_PROVIDER], gatewayPatch = {}, logs = [], usageLive = null, retryBudgetMs, maxRetries } = {}) {
   const store = makeStore(providers, gatewayPatch);
-  const gw = createGateway({ store, log: (entry) => logs.push(entry), taskObserver, paths, usageLive, retryBudgetMs, maxRetries });
+  const gw = createGateway({ store, log: (entry) => logs.push(entry), usageLive, retryBudgetMs, maxRetries });
   const started = await gw.start({ port: 0, host: '127.0.0.1', token: gatewayPatch.token ?? '' });
   return { gw, store, logs, port: started.port, base: started.url };
 }
@@ -3455,184 +3451,33 @@ test('502 明确拒绝 reasoning_effort 时不重试，也不降档', async () =
   }
 });
 
-test('gateway: ChatGPT 请求转交任务监听，微信来源请求被跳过', async (t) => {
-  const upstream = await startMockUpstream((req, res) => {
+test('gateway: Codex and diagnostics retain their labels, ignoring retired client hints', async (t) => {
+  const upstream = await startMockUpstream((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
-      id: 'chatcmpl-task',
-      object: 'chat.completion',
-      created: 1,
-      model: 'gpt-6.1-sol',
+      id: 'chatcmpl-source', object: 'chat.completion', created: 1, model: 'gpt-6.1-sol',
       choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
     }));
   });
   t.after(() => upstream.close());
-
-  const events = { turns: [], started: [], responses: [], finished: [] };
-  const taskObserver = {
-    turnRequest: ({ body, slug }) => {
-      events.turns.push({ body, slug });
-      return { turnKey: 'turn-1' };
-    },
-    requestStarted: (info) => events.started.push(info),
-    turnResponse: (info) => events.responses.push(info),
-    requestFinished: (info) => events.finished.push(info),
-  };
-  const ctx = await withGateway({
-    providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }],
-    taskObserver,
-  });
-  try {
-    const payload = {
-      model: 'p_ab12cd__gpt-6.1-sol',
-      stream: false,
-      instructions: 'You are Codex.',
-      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: '修一下登录' }] }],
-    };
-    let res = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+  const logs = [];
+  const ctx = await withGateway({ providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }], logs });
+  t.after(() => ctx.gw.stop());
+  const body = JSON.stringify({ model: 'p_ab12cd__gpt-6.1-sol', stream: false, input: 'ping' });
+  for (const headers of [
+    { 'User-Agent': 'codex/1.0', 'X-Gptplus-Source': 'weixin' },
+    { 'User-Agent': 'gptplus-diagnostics' },
+    { originator: 'gptplus-weixin' },
+  ]) {
+    const response = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body,
     });
-    assert.equal(res.status, 200);
-    assert.equal(events.turns.length, 1);
-    assert.equal(events.started.length, 1);
-    assert.equal(events.started[0].turnKey, 'turn-1');
-    assert.equal(events.responses.length, 1);
-    assert.equal(events.responses[0].status, 200);
-    assert.equal(events.responses[0].hasToolCalls, false);
-    assert.equal(events.finished.length, 1);
-
-    res = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Gptplus-Source': 'weixin' },
-      body: JSON.stringify(payload),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(events.turns.length, 1, '微信来源请求不能算 ChatGPT 任务');
-    assert.equal(events.finished.length, 1);
-
-    res = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', originator: 'gptplus-weixin' },
-      body: JSON.stringify(payload),
-    });
-    assert.equal(res.status, 200);
-    assert.equal(events.turns.length, 1, 'originator 兜底也要跳过微信请求');
-  } finally {
-    await ctx.gw.stop();
+    assert.equal(response.status, 200);
+    await response.json();
   }
+  assert.deepEqual(logs.filter(({ final }) => final).map(({ client }) => client), ['codex', 'diagnostic', 'unknown']);
 });
-
-test('gateway: 只把微信媒体目录内的 file:// 图片内联为 data URL', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-gateway-image-'));
-  try {
-    const media = path.join(dir, 'weixin-media');
-    fs.mkdirSync(media);
-    const inside = path.join(media, 'a.png');
-    const outside = path.join(dir, 'secret.png');
-    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64');
-    fs.writeFileSync(inside, png);
-    fs.writeFileSync(outside, png);
-
-    const fileUrl = pathToFileURL(inside).href;
-    const body = {
-      input: [{
-        type: 'message', role: 'user', content: [
-          { type: 'input_text', text: '看看这张图' },
-          { type: 'input_image', image_url: fileUrl, detail: 'auto' },
-        ],
-      }],
-    };
-    assert.equal(inlineWeixinImageUrls(body, media), 1);
-    assert.match(body.input[0].content[1].image_url, /^data:image\/png;base64,/);
-
-    const objectBody = {
-      input: [{
-        type: 'message', role: 'user', content: [
-          { type: 'image_url', image_url: { url: fileUrl } },
-        ],
-      }],
-    };
-    assert.equal(inlineWeixinImageUrls(objectBody, media), 1);
-    assert.match(objectBody.input[0].content[0].image_url.url, /^data:image\/png;base64,/);
-
-    const outsideBody = {
-      input: [{
-        type: 'message', role: 'user', content: [
-          { type: 'input_image', image_url: pathToFileURL(outside).href },
-        ],
-      }],
-    };
-    const outsideUrl = outsideBody.input[0].content[0].image_url;
-    assert.equal(inlineWeixinImageUrls(outsideBody, media), 0);
-    assert.equal(outsideBody.input[0].content[0].image_url, outsideUrl, '媒体目录外文件不能读取');
-
-    assert.equal(isWeixinGatewayRequest({ headers: { 'x-gptplus-source': 'weixin' } }), true);
-    assert.equal(isWeixinGatewayRequest({ headers: { originator: 'gptplus-weixin' } }), true);
-    assert.equal(isWeixinGatewayRequest({ headers: { originator: 'ChatGPT' } }), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('gateway: 微信请求中的本地图片在转发前内联，普通请求保持原样', async (t) => {
-  const upstream = await startMockUpstream((req, res) => {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      id: 'chatcmpl-image', object: 'chat.completion', created: 1, model: 'gpt-6.1-sol',
-      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
-    }));
-  });
-  t.after(() => upstream.close());
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-inline-http-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const media = path.join(dir, 'weixin-media');
-  fs.mkdirSync(media);
-  const file = path.join(media, 'a.png');
-  fs.writeFileSync(file, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=', 'base64'));
-  const fileUrl = pathToFileURL(file).href;
-  const ctx = await withGateway({
-    providers: [{ ...SAMPLE_PROVIDER, baseUrl: `${upstream.url}/v1` }],
-    paths: { APP_DIR: dir },
-  });
-  try {
-    const payload = {
-      model: 'p_ab12cd__gpt-6.1-sol',
-      stream: false,
-      instructions: 'You are Codex.',
-      input: [{
-        type: 'message', role: 'user', content: [
-          { type: 'input_text', text: '看看这张图' },
-          { type: 'input_image', image_url: fileUrl, detail: 'auto' },
-        ],
-      }],
-    };
-    let res = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Gptplus-Source': 'weixin' },
-      body: JSON.stringify(payload),
-    });
-    assert.equal(res.status, 200);
-    const weixinBody = upstream.requests[0].body;
-    assert.match(JSON.stringify(weixinBody), /data:image\/png;base64,/);
-    assert.doesNotMatch(JSON.stringify(weixinBody), /file:\/\//, '微信请求不应把本地路径透传给上游');
-
-    res = await fetch(`http://127.0.0.1:${ctx.port}/v1/responses`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    assert.equal(res.status, 200);
-    const plainBody = upstream.requests[1].body;
-    assert.match(JSON.stringify(plainBody), /file:\/\//, '非微信请求不能读取本地文件，应保持 file URL 原样');
-  } finally {
-    await ctx.gw.stop();
-  }
-});
-
 
 test('gateway: Chat 与 Responses 流式计时不受系统时钟跳变影响', async (t) => {
   const originalNow = Date.now;

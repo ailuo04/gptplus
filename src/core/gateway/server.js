@@ -28,9 +28,6 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { IMAGE_ROUTE } = require('../image-generation.js');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const fs = require('node:fs');
-const path = require('node:path');
-const { fileURLToPath } = require('node:url');
 
 const { createRouter } = require('./router.js');
 const { AGY_CATALOG_HEADER, buildAgyCatalog } = require('../antigravity-models.js');
@@ -44,7 +41,6 @@ const { normalizeRequest, protocolFromPath, createOutputStream, buildChatRespons
 const {
   ResponsesStream,
   buildResponseObject,
-  countLoopToolItems,
   estimateUsage,
   extractResponseEstimateText,
   extractErrorMessage,
@@ -147,97 +143,15 @@ function describeListenError(err, port) {
   return err instanceof Error ? err : new Error(String(err));
 }
 
-/** 创建本地网关，并让默认上游请求自动跟随 Windows 系统代理。 */
-function isWeixinGatewayRequest(req) {
-  const source = String((req.headers && req.headers['x-gptplus-source']) || '').trim().toLowerCase();
-  if (source === 'weixin') return true;
-  return /^gptplus-weixin\b/i.test(String((req.headers && req.headers.originator) || ''));
-}
-
-const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
-
-function imageMimeForFile(filePath, buffer) {
-  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
-    return 'image/png';
-  }
-  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
-  if (buffer.length >= 3 && buffer.subarray(0, 3).toString('ascii') === 'GIF') return 'image/gif';
-  if (buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
-    && buffer.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
-  if (buffer.length >= 2 && buffer[0] === 0x42 && buffer[1] === 0x4d) return 'image/bmp';
-  const ext = path.extname(String(filePath || '')).toLowerCase();
-  if (ext === '.png') return 'image/png';
-  if (ext === '.gif') return 'image/gif';
-  if (ext === '.webp') return 'image/webp';
-  if (ext === '.bmp') return 'image/bmp';
-  return 'image/jpeg';
-}
-
-/** 只允许把微信媒体目录内的 file:// 图片转成 data URL，避免读取任意本地文件。 */
-function localWeixinImageDataUrl(fileUrl, mediaRoot) {
-  let filePath;
-  try {
-    filePath = fileURLToPath(fileUrl);
-  } catch {
-    return null;
-  }
-  const root = path.resolve(mediaRoot);
-  const target = path.resolve(filePath);
-  const relative = path.relative(root, target);
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-  let stat;
-  try { stat = fs.lstatSync(target); } catch { return null; }
-  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INLINE_IMAGE_BYTES) return null;
-  let buffer;
-  try { buffer = fs.readFileSync(target); } catch { return null; }
-  return `data:${imageMimeForFile(target, buffer)};base64,${buffer.toString('base64')}`;
-}
-
-/**
- * 微信 app-server 把本地图片作为 file:// URL 放进 turn 输入；
- * 上游模型无法访问本机路径，因此在网关内按白名单目录转成 data URL。
- * @returns {number} 转换的图片数量
- */
-function inlineWeixinImageUrls(body, mediaRoot) {
-  if (!body || !Array.isArray(body.input) || !mediaRoot) return 0;
-  let count = 0;
-  for (const item of body.input) {
-    if (!item || item.type !== 'message' || !Array.isArray(item.content)) continue;
-    for (const part of item.content) {
-      if (!part || (part.type !== 'input_image' && part.type !== 'image_url')) continue;
-      let fileUrl = '';
-      if (part.type === 'input_image') {
-        if (typeof part.image_url === 'string') fileUrl = part.image_url;
-        else if (part.image_url && typeof part.image_url.url === 'string') fileUrl = part.image_url.url;
-      }
-      if (part.type === 'image_url') {
-        if (typeof part.image_url === 'string') fileUrl = part.image_url;
-        else if (part.image_url && typeof part.image_url.url === 'string') fileUrl = part.image_url.url;
-      }
-      if (!/^file:/i.test(fileUrl)) continue;
-      const dataUrl = localWeixinImageDataUrl(fileUrl, mediaRoot);
-      if (!dataUrl) continue;
-      if (typeof part.image_url === 'string') part.image_url = dataUrl;
-      else part.image_url.url = dataUrl;
-      count += 1;
-    }
-  }
-  return count;
-}
-
 /**
  * @param {{ store:any, paths?:any, log?:(e:any)=>void, fetch?:typeof fetch,
- *            usageLive?: { read: (sessionId:string) => any },
- *            taskObserver?: { turnRequest?:Function, requestStarted?:Function,
- *              requestFinished?:Function, turnResponse?:Function } }} deps
+ *            usageLive?: { read: (sessionId:string) => any } }} deps
  */
 function createGateway(deps = {}) {
   const {
     store,
-    paths = null,
     log: externalLog,
     usageLive = null,
-    taskObserver = null,
   } = deps;
   const requestTimeoutMs = Number.isFinite(Number(deps.requestTimeoutMs)) && Number(deps.requestTimeoutMs) > 0
     ? Number(deps.requestTimeoutMs) : REQUEST_TIMEOUT_MS;
@@ -809,7 +723,7 @@ function createGateway(deps = {}) {
   async function handleResponses(req, res, { peerRequest = false, protocol = 'responses', client } = {}) {
     const startedMono = performance.now();
     const userAgent = req.headers['user-agent'];
-    const source = client || (peerRequest ? 'peer' : isWeixinGatewayRequest(req) ? 'weixin'
+    const source = client || (peerRequest ? 'peer'
       : userAgent === 'gptplus-diagnostics' ? 'diagnostic'
       : /^(?:codex(?:[_/ -]|$)|chatgpt(?:[/ -]|$))/i.test(String(userAgent || '')) ? 'codex' : 'unknown');
     state.requests += 1;
@@ -829,11 +743,6 @@ function createGateway(deps = {}) {
       logEntry({ level: 'warn', msg: `请求体解析失败: ${err.message}`, status: err.statusCode || 400 });
       sendProtocolError(err.statusCode || 400, err.message);
       return;
-    }
-
-    if (isWeixinGatewayRequest(req) && paths && paths.APP_DIR) {
-      const count = inlineWeixinImageUrls(body, path.join(paths.APP_DIR, 'weixin-media'));
-      if (count) logEntry({ level: 'info', msg: `微信图片已内联: ${count} 张` });
     }
 
     const requestedModel = body && body.model != null ? String(body.model) : '';
@@ -893,27 +802,8 @@ function createGateway(deps = {}) {
     logEntry({ level: 'info', msg: `开始请求 ${slug}`, ...baseLog, status: 0 });
 
     const diagnosticProbe = !peerRequest && req.headers['user-agent'] === 'gptplus-diagnostics';
-    const observeTask = !client && !peerRequest && !diagnosticProbe && !isWeixinGatewayRequest(req)
-      && !!taskObserver && taskObserver.turnRequest !== undefined;
-    let turnInfo = null;
-    if (observeTask && typeof taskObserver.turnRequest === 'function') {
-      try {
-        turnInfo = taskObserver.turnRequest({ body, slug }) || null;
-      } catch {
-        turnInfo = null;
-      }
-      if (turnInfo && typeof taskObserver.requestStarted === 'function') {
-        taskObserver.requestStarted({
-          turnKey: turnInfo.turnKey,
-          requestId: baseLog.requestId,
-          abort: () => controller.abort(new Error('任务通知停止')),
-        });
-      }
-    }
-    let sawToolCall = false;
     let firstOutputAt = null;
     let firstTextAt = null;
-    const observed = { hasToolCalls: false, text: '' };
 
     let finalLogged = false;
     let retryKind = 'none';
@@ -945,20 +835,6 @@ function createGateway(deps = {}) {
         final: true,
         ms,
       });
-      if (observeTask && typeof taskObserver.turnResponse === 'function') {
-        try {
-          taskObserver.turnResponse({
-            body,
-            slug,
-            ok: final.status === 200,
-            status: final.status,
-            hasToolCalls: observed.hasToolCalls,
-            text: observed.text,
-          });
-        } catch {
-          /* 任务观察失败不影响网关 */
-        }
-      }
       return final;
     };
 
@@ -1001,8 +877,6 @@ function createGateway(deps = {}) {
     const finalizeClientGone = () => {
       const usage = partialUsage();
       if (pipe?.completed) {
-        observed.hasToolCalls = (pipe.toolCalls || 0) > 0;
-        observed.text = pipe.outputText || observed.text;
         return logFinal({
           level: 'info',
           msg: `完成 ${slug} -> ${route.modelId} (${Math.round(performance.now() - startedMono)}ms)`,
@@ -1029,7 +903,7 @@ function createGateway(deps = {}) {
     };
 
     let compat = false;
-    const canRetry = !diagnosticProbe && !provider.remote && !isWeixinGatewayRequest(req);
+    const canRetry = !diagnosticProbe && !provider.remote;
     const upstreamParams = { provider, modelId: route.modelId, body, stream: wantStream, userAgent };
     const startSse = () => { if (!res.headersSent && !res.destroyed) writeSseHeaders(res); };
     const retry = (message, status, retryAfter) => Object.assign(new Error(message), {
@@ -1116,8 +990,6 @@ function createGateway(deps = {}) {
         }
         if (adapter.passthrough) {
           // 原生 Responses 响应：原样回给客户端，网关只记日志
-          observed.hasToolCalls = countLoopToolItems(json.output) > 0;
-          observed.text = extractResponseText(json.output);
           const entry = logFinal({
             level: 'info',
             msg: `完成 ${slug} -> ${route.modelId} (${Math.round(performance.now() - startedMono)}ms)`,
@@ -1130,8 +1002,6 @@ function createGateway(deps = {}) {
           return entry;
         }
         const parsed = adapter.parseJson(json);
-        observed.hasToolCalls = !!(parsed.toolCalls && parsed.toolCalls.length);
-        observed.text = parsed.text;
         const buildOutput = protocol === 'chat' ? buildChatResponse : protocol === 'anthropic' ? buildAnthropicResponse : buildResponseObject;
         const responseObject = buildOutput({
           model: slug,
@@ -1194,7 +1064,6 @@ function createGateway(deps = {}) {
                 stream.textDone?.();
                 break;
               case 'tool_start':
-                sawToolCall = true;
                 if (firstOutputAt == null) firstOutputAt = performance.now();
                 if (firstTextAt == null) firstTextAt = performance.now();
                 stream.toolStart({ key: event.key ?? 0, id: event.id, name: event.name });
@@ -1248,8 +1117,6 @@ function createGateway(deps = {}) {
             sendResponsesFailure(res, { responseId: pipe.responseId, message });
             return;
           }
-          observed.hasToolCalls = (pipe.toolCalls || 0) > 0;
-          observed.text = pipe.outputText;
           const entry = logFinal({
             level: 'info',
             msg: `完成 ${slug} -> ${route.modelId} (${Math.round(performance.now() - startedMono)}ms)`,
@@ -1264,8 +1131,6 @@ function createGateway(deps = {}) {
           if (!res.writableEnded) res.end();
           return entry;
         }
-        observed.hasToolCalls = sawToolCall;
-        observed.text = stream.text;
         startStream();
         stream.complete({ requestBody: body, finishReason });
         logFinal({
@@ -1370,9 +1235,6 @@ function createGateway(deps = {}) {
       if (!res.headersSent) sendProtocolError(status, err.message, status < 500 ? 'invalid_request_error' : 'api_error');
     } finally {
       res.removeListener('close', onClose);
-      if (observeTask && typeof taskObserver.requestFinished === 'function') {
-        try { taskObserver.requestFinished({ requestId: baseLog.requestId }); } catch { /* ignore */ }
-      }
     }
   }
 
@@ -1409,8 +1271,6 @@ function createGateway(deps = {}) {
 
 module.exports = {
   createGateway,
-  inlineWeixinImageUrls,
-  isWeixinGatewayRequest,
   RING_SIZE,
   DEFAULT_PORT,
 };

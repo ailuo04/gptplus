@@ -239,42 +239,51 @@ test('store: 默认值 / provider CRUD / 深拷贝隔离', (t) => {
   assert.notEqual(token, store.newGatewayToken());
 });
 
-test('plugin manager: 内置插件可安装、启停、配置和卸载，并保留原有连接配置', (t) => {
+test('store ignores removed plugin and client fields when reading legacy config', (t) => {
+  const dir = tmpDir('removed-plugin-config');
+  cleanup(t, dir);
+  const configPath = path.join(dir, 'config.json');
+  const legacy = { installed: true, enabled: true };
+  fs.writeFileSync(configPath, JSON.stringify({ weixin: { token: 'legacy' }, qqbot: { workspaceDir: 'legacy' },
+    plugins: { weixin: legacy, 'chatgpt-plugin-catalog': legacy, 'future-plugin': legacy },
+    orca: { enabled: true, defaultModel: 'model', executablePath: '', defaultAgent: 'antigravity' } }));
+  const store = createStore({ configPath });
+  const config = store.get();
+  assert.equal(Object.hasOwn(config, 'weixin'), false);
+  assert.equal(Object.hasOwn(config, 'qqbot'), false);
+  assert.deepEqual(Object.keys(config.plugins), ['future-plugin']);
+  assert.deepEqual(config.orca, { enabled: true, defaultModel: 'model', executablePath: '' });
+  assert.deepEqual(createPluginManager({ store }).list().map(({ id }) => id), ['custom-imagegen', 'usage-statusline', 'voice-input']);
+});
+
+test('plugin manager: 内置插件可安装、启停、配置和卸载', (t) => {
   const dir = tmpDir('plugin-manager');
   cleanup(t, dir);
   const configPath = path.join(dir, 'config.json');
   const store = createStore({ configPath });
-  store.update((draft) => {
-    draft.weixin.token = 'keep-this-token';
-    draft.weixin.workDir = 'C:\\work';
-  });
 
   const manager = createPluginManager({ store });
   const initial = manager.list();
-  assert.deepEqual(initial.map((plugin) => plugin.id), ['custom-imagegen', 'weixin', 'usage-statusline', 'chatgpt-plugin-catalog', 'voice-input']);
-  assert.ok(initial.filter((plugin) => !['chatgpt-plugin-catalog', 'custom-imagegen'].includes(plugin.id)).every((plugin) => plugin.installed && plugin.enabled));
-  assert.equal(manager.get('chatgpt-plugin-catalog').installed, false, '目录修复需要用户明确安装并启用');
-  assert.equal(manager.get('chatgpt-plugin-catalog').enabled, false);
+  assert.deepEqual(initial.map((plugin) => plugin.id), ['custom-imagegen', 'usage-statusline', 'voice-input']);
+  assert.ok(initial.filter((plugin) => plugin.id !== 'custom-imagegen').every((plugin) => plugin.installed && plugin.enabled));
   assert.deepEqual(manager.get('usage-statusline').config.metrics, { speed: true, cache: true, context: true });
   assert.deepEqual(manager.get('usage-statusline').config.balance, { enabled: false, providers: [], refreshIntervalSeconds: 60 });
   assert.equal(initial.some((plugin) => plugin.id === 'provider-balance'), false, 'balance is configured through the usage statusline, not a separate plugin');
   assert.deepEqual(manager.get('voice-input').config, { engine: 'local', providerId: '', model: 'whisper-1', language: '', spaceHoldMs: 1000, hotkey: { code: 'Alt', ctrl: false, shift: false, alt: false } });
 
-  manager.setEnabled('weixin', false);
-  assert.equal(manager.isActive('weixin'), false);
+  manager.setEnabled('voice-input', false);
+  assert.equal(manager.isActive('voice-input'), false);
   manager.setConfig('usage-statusline', { metrics: { speed: false, context: false } });
   assert.deepEqual(manager.config('usage-statusline').metrics, { speed: false, cache: true, context: false });
 
-  manager.uninstall('weixin');
-  assert.equal(manager.get('weixin').installed, false);
-  manager.install('weixin');
-  assert.equal(manager.get('weixin').enabled, false, '重新安装后需要用户再次启用');
-  assert.equal(store.get().weixin.token, 'keep-this-token');
-  assert.equal(store.get().weixin.workDir, 'C:\\work');
+  manager.uninstall('voice-input');
+  assert.equal(manager.get('voice-input').installed, false);
+  manager.install('voice-input');
+  assert.equal(manager.get('voice-input').enabled, false, '重新安装后需要用户再次启用');
 
   const reloaded = createPluginManager({ store: createStore({ configPath }) });
-  assert.equal(reloaded.get('weixin').installed, true);
-  assert.equal(reloaded.get('weixin').enabled, false);
+  assert.equal(reloaded.get('voice-input').installed, true);
+  assert.equal(reloaded.get('voice-input').enabled, false);
   assert.deepEqual(reloaded.config('usage-statusline').metrics, { speed: false, cache: true, context: false });
 });
 
@@ -2304,50 +2313,6 @@ test('ipc: Codex 写入失败必须回滚注入开关，不能留下「界面已
   assert.equal(lastWrite.ok, false, 'lastWrite 必须记为失败');
 });
 
-test('微信连接 IPC：保存连接设置后重启仍保留', async (t) => {
-  const { registerIpc } = require(path.join(CORE, 'ipc.js'));
-  const dir = tmpDir('ipc-weixin-connect');
-  cleanup(t, dir);
-  const configPath = path.join(dir, 'config.json');
-  const store = createStore({ configPath });
-  const handlers = new Map();
-  const ctx = {
-    paths: {},
-    store,
-    weixinConnect: {
-      getStatus: () => ({
-        state: 'stopped', message: '微信连接未启动。', accountId: '',
-        lastPeerId: '', lastMessageAtMs: 0, processedMessages: 0, hasToken: false,
-      }),
-    },
-    log: () => {},
-    onLogEvent: () => () => {},
-  };
-  registerIpc({ ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, shell: {}, dialog: {}, ctx });
-
-  const saved = await handlers.get('gptplus:weixin:set')({}, {
-    baseUrl: 'https://ilinkai.weixin.qq.com/',
-    token: 'bot-token',
-    accountId: 'bot@im.bot',
-    allowFrom: 'owner@im.wechat',
-    workDir: 'C:\\work',
-    sandbox: 'workspace-write',
-  });
-  assert.equal(saved.baseUrl, 'https://ilinkai.weixin.qq.com');
-  assert.equal(saved.accountId, 'bot@im.bot');
-  assert.equal(saved.allowFrom, 'owner@im.wechat');
-  assert.equal(saved.sandbox, 'workspace-write');
-  assert.equal(saved.status.state, 'stopped');
-  const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf8')).weixin;
-  assert.equal(onDisk.baseUrl, 'https://ilinkai.weixin.qq.com');
-  assert.equal(onDisk.workDir, 'C:\\work');
-  assert.equal(createStore({ configPath }).get().weixin.allowFrom, 'owner@im.wechat');
-  await assert.rejects(
-    () => handlers.get('gptplus:weixin:set')({}, { sandbox: 'unsafe' }),
-    /沙箱权限/,
-  );
-});
-
 test('ipc: 提供商保存或删除导致注入同步失败时必须回滚配置', async (t) => {
   const { registerIpc } = require(path.join(CORE, 'ipc.js'));
   const dir = tmpDir('ipc-provider-rollback');
@@ -3131,7 +3096,6 @@ test('context: 余额运行时接入插件配置、事件桥接和启停生命�
     `  process.stdout.write(JSON.stringify({ hasRuntime: !!ctx.balanceRuntime, hasEventBridge: typeof ctx.onBalanceEvent === 'function', selectedProvider, disabledCode: stopped?.code || null }));`,
     `  ctx.balanceRuntime?.stop();`,
     `  ctx.remoteSync?.stop();`,
-    `  ctx.taskMonitor?.stop();`,
     `})().catch((error) => { console.error(error); process.exitCode = 1; });`,
   ].join('\n');
   const run = spawnSync(process.execPath, ['-e', probe], {

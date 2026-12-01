@@ -5,12 +5,11 @@
 //   2. 代码中唯一的 innerHTML 用法是 ICONS 表里的静态图标字面量（见 icon()）。
 //   3. 没有远程资源：无 fetch、无外部字体、无 CDN（CSP 也是 default-src 'none'）。
 
-import { openProviderForm, closeProviderForm, installProviderDropGuard } from './views/providers.js';
+import { openProviderForm, closeProviderForm, installProviderDropGuard, renderProvidersView } from './views/providers.js';
 import { dragRowOffsets, dragTargetIndex, reorderModelKeys } from './views/models.js';
 import { renderUsage, usageRows } from './views/usage.js';
 import { openPeerSettings, renderSettings } from './views/settings.js';
 import { renderHome } from './views/home.js';
-import { renderWeixin } from './views/weixin.js';
 import { renderPlugins } from './views/plugins.js';
 import { renderCodex } from './views/codex.js';
 import { renderAntigravity } from './views/antigravity.js';
@@ -54,7 +53,6 @@ const ICONS = Object.freeze({
   sun: SVG_OPEN + '<circle cx="8" cy="8" r="2.4"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>',
   moon: SVG_OPEN + '<path d="M12.8 10.7A5.5 5.5 0 0 1 5.3 3.2 5.6 5.6 0 1 0 12.8 10.7z"/></svg>',
   monitor: SVG_OPEN + '<rect x="2.3" y="2.8" width="11.4" height="8" rx="1.2"/><path d="M6 13.2h4M8 10.8v2.4"/></svg>',
-  wechat: SVG_OPEN + '<path d="M2.4 3.1h7.4v5.3H6.1L4 10.4V8.4H2.4z"/><path d="M6.2 8.4h7.4v5.1h-1.5v1.7l-2-1.7H6.2z"/></svg>',
   mic: SVG_OPEN + '<path d="M8 2.6a2.2 2.2 0 0 1 2.2 2.2v2.7a2.2 2.2 0 0 1-4.4 0V4.8A2.2 2.2 0 0 1 8 2.6Z"/><path d="M3.9 7.5v.4a4.1 4.1 0 0 0 8.2 0v-.4M8 12v1.5"/></svg>',
   message: SVG_OPEN + '<path d="M2.7 3.3h10.6v7.1H6.7L4.1 12.8v-2.4H2.7z"/><path d="M5.3 6.2h5.4M5.3 8.3h3.4"/></svg>',
   qr: SVG_OPEN + '<path d="M2.6 6V2.7H6M10 2.7h3.4V6M13.4 10v3.3H10M6 13.3H2.6V10"/><path d="M5.2 5.2h1.6v1.6H5.2zM9.2 9.2h1.6v1.6H9.2z"/>',
@@ -378,7 +376,6 @@ const state = {
   logPaused: false,
   pendingRelaunch: false,
   relaunchNeeded: false,
-  weixin: null,
   plugins: [],
   update: {
     enabled: false,
@@ -397,7 +394,7 @@ const state = {
     checkIntervalMinutes: 60,
     initialCheckDelaySeconds: 20,
   },
-  loaded: { status: false, providers: false, models: false, modelLimits: false, gateway: false, inject: false, peer: false, startup: false, update: false, logs: false, usage: false, weixin: false, plugins: false },
+  loaded: { status: false, providers: false, models: false, modelLimits: false, gateway: false, inject: false, peer: false, startup: false, update: false, logs: false, usage: false, plugins: false },
 };
 
 const THEME_MODES = new Set(['dark', 'light', 'system']);
@@ -477,7 +474,6 @@ function toast(message, kind = 'info', ttlOverride) {
   const node = el('div', {
     class: `toast toast-${kind}`,
     attrs: { role: 'status' },
-    style: { '--toast-duration': `${ttl}ms` },
   }, [
     icon(iconName, 14),
     el('div', { class: 'toast-msg', text: String(message ?? '') }),
@@ -486,7 +482,7 @@ function toast(message, kind = 'info', ttlOverride) {
   while (root.children.length > MAX_TOASTS) root.removeChild(root.firstElementChild);
   window.setTimeout(() => {
     node.classList.add('is-closing');
-    window.setTimeout(() => node.remove(), 390);
+    window.setTimeout(() => node.remove(), 150);
   }, ttl);
 }
 
@@ -611,7 +607,7 @@ async function copyText(text, label = '内容') {
 // ============ 弹窗宿主 ============
 let currentModal = null;
 // 缩回动画时长；节点必须等动画播完再移除，否则关闭会表现为“瞬间消失”。
-const MODAL_EXIT_MS = 200;
+const MODAL_EXIT_MS = 150;
 
 function openModal(node, options = {}) {
   closeModal();
@@ -732,11 +728,6 @@ async function loadPeer() {
   state.loaded.peer = true;
 }
 
-async function loadWeixin() {
-  if (typeof api.getWeixin === 'function') state.weixin = await api.getWeixin();
-  state.loaded.weixin = true;
-}
-
 async function loadPlugins() {
   if (typeof api.listPlugins === 'function') {
     const plugins = await api.listPlugins();
@@ -809,22 +800,13 @@ async function tryLoad(loader, label) {
   }
 }
 
-async function loadCodexPreview() {
-  state.codexPreview = await api.getCodexPreview?.();
-  state.loaded.codexPreview = true;
-}
-
 async function loadAgy() {
-  const [runtime, settings] = await Promise.allSettled([api.getAgyStatus?.(), api.getAgyDocument?.({ name: 'settings.json', scope: 'global' })]);
-  state.agyRuntime = runtime.status === 'fulfilled' ? runtime.value : { error: describeError(runtime.reason) };
-  state.agySettings = settings.status === 'fulfilled' ? settings.value : null;
-  if (settings.status === 'rejected') toastError(settings.reason, 'Antigravity 设置读取失败');
+  state.agyRuntime = await api.getAgyStatus?.();
   state.loaded.agy = true;
 }
 
 async function loadOrca() {
-  state.orcaData = await api.inspectOrca?.();
-  state.orcaRuntime = state.orcaData?.runtime;
+  state.orcaRuntime = await api.getOrcaStatus?.();
   state.loaded.orca = true;
 }
 
@@ -865,17 +847,13 @@ const RELOAD_PLAN = {
     [loadInject, '注入状态'],
     [loadUpdate, '更新状态'],
     [loadStatus, '全局状态'],
+    [loadStartup, '启动设置'],
     [loadPeer, '对等共享状态'],
   ],
-  codex: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '模型列表'], [loadGateway, '网关状态'], [loadInject, '注入状态'], [loadModelLimits, '模型上下文设置'], [loadCodexPreview, 'Codex 配置']],
+  codex: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '模型列表'], [loadGateway, '网关状态'], [loadInject, '注入状态'], [loadModelLimits, '模型上下文设置']],
   antigravity: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '分发模型'], [loadAgy, 'Antigravity 状态']],
   orca: [[loadStatus, '全局状态'], [loadProviders, '提供商列表'], [loadModels, '分发模型'], [loadGateway, '网关状态'], [loadOrca, 'Orca 状态']],
   usage: [[loadUsage, '使用量统计'], [loadLogs, '使用量日志']],
-  weixin: [
-    [loadPlugins, '插件列表'],
-    [loadWeixin, '微信连接配置'],
-    [loadStatus, '全局状态'],
-  ],
   plugins: [[loadPlugins, '插件列表'], [loadProviders, '提供商列表'], [loadStatus, '全局状态']],
 };
 
@@ -949,11 +927,17 @@ function syncUsageAutoRefresh() {
 // ============ 全局 chrome ============
 const VIEW_META = {
   home: {
-    title: '主页',
+    title: '总览',
     sub: '统一提供商与本地网关，三路客户端独立接入',
     render: renderHome,
     // 使用量由后台加载：历史记录可能有上万条，不能挡住首屏。
-    needs: ['providers', 'status', 'gateway', 'inject', 'models', 'peer'],
+    needs: ['providers', 'status', 'gateway', 'inject', 'models'],
+  },
+  providers: {
+    title: '提供商',
+    sub: '统一管理接口、凭据与分发 · 支持拖入加密备份',
+    render: renderProvidersView,
+    needs: ['providers'],
   },
   usage: {
     title: '使用量',
@@ -962,28 +946,22 @@ const VIEW_META = {
     needs: ['usage'],
   },
   codex: { title: 'Codex / ChatGPT', clientIcon: 'codex', sub: '专属提供商、模型注入、上下文与本机配置', render: renderCodex,
-    needs: ['status', 'providers', 'models', 'gateway', 'inject', 'modelLimits', 'codexPreview'] },
-  antigravity: { title: 'Antigravity CLI', clientIcon: 'antigravity', sub: '专属提供商、分发模型与全局/工作区配置', render: renderAntigravity,
+    needs: ['status', 'providers', 'models', 'gateway', 'inject', 'modelLimits'] },
+  antigravity: { title: 'Antigravity CLI', clientIcon: 'antigravity', sub: '专属提供商、分发模型与本机配置', render: renderAntigravity,
     needs: ['status', 'providers', 'models', 'agy'] },
-  orca: { title: 'Orca 控制与配置', clientIcon: 'orca', clientLabel: 'Orca', sub: '专属提供商、运行时、工作树与定时任务', render: renderOrca,
+  orca: { title: 'Orca', clientIcon: 'orca', clientLabel: 'Orca', sub: '专属提供商、分发模型与运行状态', render: renderOrca,
     needs: ['status', 'providers', 'models', 'gateway', 'orca'] },
   plugins: {
-    title: '插件市场',
+    title: '插件',
     sub: '按需安装、配置和管理可选功能',
     render: renderPlugins,
     needs: ['plugins', 'providers'],
-  },
-  weixin: {
-    title: '微信连接',
-    sub: '通过个人微信连接本机 Codex 会话',
-    render: renderWeixin,
-    needs: ['weixin', 'status'],
   },
   settings: {
     title: '设置',
     sub: '本地网关、对等共享与软件更新',
     render: renderSettings,
-    needs: ['gateway', 'inject', 'update', 'status', 'peer'],
+    needs: ['gateway', 'inject', 'update', 'status', 'peer', 'startup'],
   },
 };
 
@@ -993,7 +971,14 @@ const CLIENT_OPTIONS = Object.entries(VIEW_META).filter(([, meta]) => meta.clien
   shortLabel: value === 'codex' ? 'Codex' : value === 'antigravity' ? 'Antigravity' : 'Orca',
   imageSrc: `./assets/clients/${meta.clientIcon}.png`,
 }));
-let lastClientView = CLIENT_OPTIONS[0].value;
+let lastClientView = 'codex';
+const CLIENT_TAB_KEY = 'gptplus:last-client';
+function restoreLastClient() {
+  try {
+    const value = window.localStorage?.getItem(CLIENT_TAB_KEY);
+    if (VIEW_META[value]?.clientIcon) lastClientView = value;
+  } catch { /* 受限环境仅记忆本次会话 */ }
+}
 
 function clientScopedModelCount(clientId, s) {
   const list = state.models || [];
@@ -1054,24 +1039,23 @@ function renderClientSwitcher(s) {
 
 function renderChrome() {
   const s = state.status;
-  const weixinPlugin = state.plugins.find((plugin) => plugin.id === 'weixin');
-  if (state.view === 'weixin' && weixinPlugin && !weixinPlugin.installed) state.view = 'plugins';
 
   // 导航
   const meta = VIEW_META[state.view];
-  const activeNavView = meta.clientIcon ? 'clients' : state.view === 'weixin' ? 'plugins' : state.view;
-  for (const btn of dom.nav.querySelectorAll('.nav-item')) {
-    btn.classList.toggle('is-active', btn.dataset.view === activeNavView);
+  const activeNavView = meta.clientIcon ? 'clients' : state.view;
+  for (const root of [dom.nav, dom.sidebarBottom]) for (const btn of root?.querySelectorAll('.nav-item') || []) {
+    const active = btn.dataset.view === activeNavView;
+    btn.classList.toggle('is-active', active);
+    if (active) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   }
-  const activeNav = dom.nav.querySelector('.nav-item.is-active');
-  if (activeNav) {
-    dom.nav.style.setProperty('--nav-indicator-y', `${activeNav.offsetTop}px`);
-    dom.nav.style.setProperty('--nav-indicator-h', `${activeNav.offsetHeight}px`);
-  }
-  const gatewayBadge = dom.nav.querySelector('[data-badge="gateway"]');
-  const updateBadge = dom.nav.querySelector('[data-badge="update"]');
+  setAnimatedText(dom.nav.querySelector('[data-badge="providers"]'), String(state.loaded.providers ? state.providers.length : s?.providers || 0));
+  const gatewayBadge = dom.sidebarBottom.querySelector('[data-badge="gateway"]');
+  const updateBadge = dom.sidebarBottom.querySelector('[data-badge="update"]');
   const pluginsBadge = dom.nav.querySelector('[data-badge="plugins"]');
-  setAnimatedText(pluginsBadge, String(state.plugins.filter((plugin) => plugin.installed).length));
+  const installedPlugins = state.plugins.filter((plugin) => plugin.installed);
+  setAnimatedText(pluginsBadge, `${installedPlugins.filter((plugin) => plugin.enabled).length}/${installedPlugins.length}`);
+  if (pluginsBadge) pluginsBadge.title = '启用 / 已安装';
   const homeSignal = dom.nav.querySelector('[data-signal="home"]');
   if (homeSignal) {
     const live = !!(s && s.providers > 0 && s.gateway?.running && (s.inject?.enabled || s.antigravity?.enabled || s.orca?.enabled));
@@ -1094,7 +1078,7 @@ function renderChrome() {
 
   // 标题
   dom.viewTitle.textContent = meta.title;
-  dom.viewSub.textContent = meta.sub;
+  dom.viewSub.textContent = meta.clientIcon ? '' : meta.sub;
   const clientPicker = dom.clientPicker;
   clientPicker.hidden = !meta.clientIcon;
   if (meta.clientIcon) {
@@ -1103,9 +1087,7 @@ function renderChrome() {
   }
 
   // 侧栏底部
-  renderSidebarUpdateQuick();
   renderSidebarAction();
-  renderSidebarFoot(s);
 
   // 状态栏链路
   renderFlow(s);
@@ -1113,52 +1095,6 @@ function renderChrome() {
 
   // 版本
   dom.buildTag.textContent = s && s.appVersion ? `v${s.appVersion}` : '';
-}
-
-/** 左侧常驻更新入口：检查、最新版提示和用户确认后的安装都从这里进入。 */
-function renderSidebarUpdateQuick() {
-  const root = dom.sidebarUpdateQuick;
-  if (!root) return;
-  const update = state.update || {};
-  const status = update.status || 'idle';
-  const checking = status === 'checking';
-  const downloading = status === 'downloading';
-  const pending = status === 'available' || status === 'downloaded';
-  const disabled = !api || checking || downloading || update.enabled === false;
-  const label = status === 'checking'
-    ? '检查中…'
-    : status === 'available'
-      ? `更新到 v${update.version || ''}`
-      : status === 'downloading'
-        ? `下载中 ${Math.round(update.percent || 0)}%`
-        : status === 'downloaded'
-          ? '继续安装更新'
-          : status === 'latest'
-            ? '已是最新版本'
-            : status === 'error'
-              ? '重试检查更新'
-              : update.enabled === false ? '更新不可用' : '检查更新';
-  const title = status === 'available'
-    ? '下载并安装新版本'
-    : status === 'downloaded'
-      ? '重启并安装已下载的更新'
-      : status === 'latest'
-        ? '再次检查 GitHub Release'
-        : '检查 GitHub Release 更新';
-  const iconName = pending || downloading ? 'download' : status === 'latest' ? 'check' : status === 'error' ? 'alert' : 'refresh';
-  root.replaceChildren(el('button', {
-    class: `sidebar-update-quick-button${status === 'latest' ? ' is-latest' : ''}${pending ? ' is-pending' : ''}`,
-    type: 'button',
-    disabled: disabled ? true : null,
-    title,
-    attrs: { 'aria-label': title },
-    on: {
-      click: () => {
-        if (status === 'available' || status === 'downloaded') void startUpdateDownload();
-        else void checkForUpdates();
-      },
-    },
-  }, [icon(iconName, 13), el('span', { text: label })]));
 }
 
 /** 底部状态栏里的全局主题快捷切换。图标按钮保留 title，便于鼠标悬停识别。 */
@@ -1181,7 +1117,7 @@ function renderThemeControl() {
   );
 }
 
-/** 侧栏底部的开机自启动设置，状态由系统登录项 API 返回。 */
+/** 设置页的开机自启动控件，复用系统登录项确认流程。 */
 function renderStartupControl() {
   const current = state.startup || { supported: null, enabled: false, target: 'gptplus' };
   const supported = current.supported !== false;
@@ -1191,7 +1127,7 @@ function renderStartupControl() {
     ? '正在读取开机自启动状态'
     : enabled ? '点击关闭开机自启动' : '点击开启开机自启动';
   const targetOption = (value, label, description) => el('button', {
-    class: `sidebar-startup-option${target === value ? ' is-selected' : ''}`,
+    class: `settings-startup-option${target === value ? ' is-selected' : ''}`,
     type: 'button',
     disabled: !api || !supported || !enabled || startupSaveBusy ? true : null,
     title: description,
@@ -1202,13 +1138,13 @@ function renderStartupControl() {
       'aria-label': `${label}：${description}`,
     },
     on: { click: () => void saveStartupPreference(true, value) },
-  }, [el('span', { text: value === 'both' ? '+ ChatGPT' : label })]);
-  return el('section', { class: 'sidebar-startup', attrs: { 'aria-label': '开机自启动' } }, [
-    el('div', { class: 'sidebar-startup-head' }, [
+  }, [el('span', { text: label })]);
+  return el('section', { class: 'settings-startup', attrs: { 'aria-label': '开机自启动' } }, [
+    el('div', { class: 'settings-startup-head' }, [
       icon('power', 13),
-      el('span', { class: 'sidebar-startup-title', text: '开机自启动' }),
+      el('span', { class: 'settings-startup-title', text: '开机自启动' }),
       el('button', {
-        class: 'sidebar-startup-toggle' + (enabled ? ' is-enabled' : ''),
+        class: 'settings-startup-toggle' + (enabled ? ' is-enabled' : ''),
         type: 'button',
         disabled: !api || !supported || current.supported === null || startupSaveBusy ? true : null,
         title: buttonTitle,
@@ -1219,12 +1155,12 @@ function renderStartupControl() {
         },
         on: { click: () => void saveStartupPreference(!enabled) },
       }, [
-        el('span', { class: 'sidebar-startup-track', attrs: { 'aria-hidden': 'true' } }, [
-          el('span', { class: 'sidebar-startup-thumb' }),
+        el('span', { class: 'settings-startup-track', attrs: { 'aria-hidden': 'true' } }, [
+          el('span', { class: 'settings-startup-thumb' }),
         ]),
       ]),
     ]),
-    el('div', { class: 'sidebar-startup-options', role: 'radiogroup', attrs: { 'aria-label': '选择开机自启动应用' } }, [
+    el('div', { class: 'settings-startup-options', role: 'radiogroup', attrs: { 'aria-label': '选择开机自启动应用' } }, [
       targetOption('gptplus', '仅 gpt++', '开机只启动 gpt++'),
       targetOption('both', 'gpt++ + ChatGPT', '开机同时启动 gpt++ 和 ChatGPT'),
     ]),
@@ -1249,7 +1185,6 @@ async function saveThemePreference(next) {
   if (themeSaveBusy || !api || !THEME_MODES.has(next)) return;
   const previous = state.theme;
   themeSaveBusy = true;
-  document.documentElement.classList.add('is-theme-switching');
   setThemePreference(next);
   renderChrome();
   try {
@@ -1262,8 +1197,8 @@ async function saveThemePreference(next) {
     toastError(err, '保存主题失败');
   } finally {
     themeSaveBusy = false;
-    window.setTimeout(() => document.documentElement.classList.remove('is-theme-switching'), 360);
     renderChrome();
+    if (state.view === 'settings') renderCurrent(true, { preserveScrollTop: true });
   }
 }
 
@@ -1272,11 +1207,11 @@ async function saveNetworkMode(nextMode) {
   const currentMode = state.network && state.network.proxyMode === 'direct' ? 'direct' : 'system';
   if (networkSaveBusy || !api || !['system', 'direct'].includes(nextMode) || currentMode === nextMode) return;
 
-  // 先更新侧栏选中态，让用户感知到切换是即时的；主进程失败时再恢复旧值。
+  // 先更新选中态，让用户感知到切换是即时的；主进程失败时再恢复旧值。
   networkSaveBusy = true;
   networkFocusMode = nextMode;
   state.network = { ...(state.network || {}), proxyMode: nextMode };
-  renderChrome();
+  if (state.view === 'settings') renderCurrent(true, { preserveScrollTop: true });
   try {
     const status = await api.setNetwork({ proxyMode: nextMode });
     state.status = status;
@@ -1291,6 +1226,11 @@ async function saveNetworkMode(nextMode) {
   } finally {
     networkSaveBusy = false;
     renderChrome();
+    if (state.view === 'settings') {
+      renderCurrent(true, { preserveScrollTop: true });
+      dom.view?.querySelector(`[data-network-mode="${networkFocusMode}"]`)?.focus();
+    }
+    networkFocusMode = null;
   }
 }
 
@@ -1303,7 +1243,7 @@ async function saveStartupPreference(enabled, nextTarget) {
     || (current.enabled === enabled && current.target === target)) return;
   startupSaveBusy = true;
   state.startup = { ...current, enabled, target };
-  renderChrome();
+  if (state.view === 'settings') renderCurrent(true, { preserveScrollTop: true });
   try {
     const next = await api.setStartup({ enabled, target });
     state.startup = next && typeof next === 'object'
@@ -1321,7 +1261,7 @@ async function saveStartupPreference(enabled, nextTarget) {
     toastError(err, '设置开机自启动失败');
   } finally {
     startupSaveBusy = false;
-    renderChrome();
+    if (state.view === 'settings') renderCurrent(true, { preserveScrollTop: true });
   }
   if (state.startup?.enabled && state.startup.target === 'both' && current.target !== 'both') {
     void checkStartupConflict();
@@ -1472,13 +1412,10 @@ function openStartupConflictModal(own = {}) {
 }
 
 /** 侧栏里的全局客户端重启动作：所有页面共用同一份确认状态。 */
-function renderSidebarAction() {
-  if (!dom.sidebarActions) return;
-  const mode = state.network && state.network.proxyMode === 'direct' ? 'direct' : 'system';
-  const pending = state.pendingRelaunch;
-  const needed = state.relaunchNeeded;
+function renderNetworkControl() {
+  const mode = state.network?.proxyMode === 'direct' ? 'direct' : 'system';
   const networkOption = (value, label, description, glyph) => el('button', {
-    class: `sidebar-network-option${mode === value ? ' is-selected' : ''}`,
+    class: `settings-network-option${mode === value ? ' is-selected' : ''}`,
     type: 'button',
     disabled: !api || networkSaveBusy ? true : null,
     title: description,
@@ -1499,40 +1436,19 @@ function renderSidebarAction() {
       },
     },
   }, [icon(glyph, 12), el('span', { text: label })]);
-  const networkControl = el('section', { class: 'sidebar-network', attrs: { 'aria-label': '上游网络连接' } }, [
-    el('div', { class: 'sidebar-network-head' }, [
-      icon('plug', 13),
-      el('span', { class: 'sidebar-network-title', text: '上游网络' }),
-      el('span', {
-        class: 'sidebar-network-state' + (mode === 'direct' ? ' is-direct' : ''),
-        text: mode === 'system' ? '系统代理' : '直连',
-      }),
-    ]),
-    el('div', { class: 'sidebar-network-modes', role: 'radiogroup', attrs: { 'aria-label': '选择上游网络模式' } }, [
+  return el('div', { class: 'settings-network', attrs: { 'aria-label': '上游网络连接' } }, [
+    el('div', { class: 'settings-network-modes', role: 'radiogroup', attrs: { 'aria-label': '选择上游网络模式' } }, [
       networkOption('system', '系统代理', '跟随 Windows 系统代理；Clash Verge 开启系统代理时自动使用代理', 'plug'),
       networkOption('direct', '直连', '不使用系统代理，直接连接模型提供商', 'zap'),
     ]),
   ]);
-  const startupControl = renderStartupControl();
-  const update = state.update || {};
-  const updatePending = ['available', 'downloading', 'downloaded'].includes(update.status);
-  const updateNotice = updatePending
-    ? el('div', { class: 'sidebar-update-wrap' }, [
-        el('div', { class: 'sidebar-update-alert', attrs: { role: 'alert' } }, [
-          icon('zap', 14),
-          el('span', { text: update.status === 'downloading'
-            ? `正在下载新版本 v${update.version || ''}`
-            : `检测到新版本 v${update.version || ''}` }),
-        ]),
-        el('button', {
-          class: 'btn btn-sm sidebar-update-button ' + (update.status === 'available' ? 'btn-warning' : 'btn-ghost'),
-          type: 'button',
-          disabled: !api || update.status !== 'available' ? true : null,
-          title: update.status === 'available' ? '立即下载并安装新版本' : '更新正在处理中',
-          on: { click: () => void startUpdateDownload() },
-        }, [icon('download', 13), el('span', { text: update.status === 'downloading' ? `下载中 ${Math.round(update.percent || 0)}%` : '立即更新' })]),
-      ])
-    : null;
+}
+
+/** 侧栏里的全局客户端重启动作：所有页面共用同一份确认状态。 */
+function renderSidebarAction() {
+  if (!dom.sidebarActions) return;
+  const pending = state.pendingRelaunch;
+  const needed = state.relaunchNeeded;
   const button = el('button', {
     class: 'btn btn-sm sidebar-relaunch '
       + (relaunchBusy ? 'btn-ghost is-busy' : pending || needed ? 'btn-danger' : 'btn-ghost'),
@@ -1568,26 +1484,10 @@ function renderSidebarAction() {
         ? '正在重启 ChatGPT…'
         : pending
           ? '确认重启 ChatGPT？'
-          : needed ? '重启 ChatGPT（配置待生效）' : '重启 ChatGPT 客户端',
+          : needed ? '重启 ChatGPT（待生效）' : '重启 ChatGPT',
     }),
   ]);
-  const warning = !relaunchBusy && needed
-    ? el('div', { class: 'sidebar-relaunch-alert', attrs: { role: 'alert' } }, [
-        icon('alert', 14),
-        el('span', { text: '配置已修改，需要重启 ChatGPT 客户端生效' }),
-      ])
-    : null;
-  dom.sidebarActions.replaceChildren(
-    ...(updateNotice ? [updateNotice] : []),
-    networkControl,
-    startupControl,
-    el('div', { class: 'sidebar-relaunch-wrap' }, [warning, button]),
-  );
-  if (networkFocusMode && !networkSaveBusy) {
-    const target = dom.sidebarActions.querySelector(`[data-network-mode="${networkFocusMode}"]`);
-    networkFocusMode = null;
-    target?.focus();
-  }
+  dom.sidebarActions.replaceChildren(button);
 }
 
 /** 用户明确选择更新时，开始下载；检测到版本本身不会触发这个函数。 */
@@ -1792,12 +1692,6 @@ function enabledModelCount(clientId = 'codex') {
   return typeof s.modelsEnabled === 'number' ? s.modelsEnabled : s.models;
 }
 
-function renderSidebarFoot(s) {
-  // Connection state has one permanent home in the status bar.
-  dom.sidebarFoot.hidden = true;
-  dom.sidebarFoot.replaceChildren();
-}
-
 /** 状态栏的「提供商 → 网关 → ChatGPT」链路：本界面唯一的记忆点，直接反映系统接线 */
 function renderFlow(s) {
   const nodes = [];
@@ -1830,12 +1724,12 @@ function renderFlow(s) {
     }),
   ]);
 
-  const additions = [['antigravity', 'AGY'], ['orca', 'Orca']].map(([key, label]) => el('span', {
+  const additions = [['antigravity', 'Antigravity'], ['orca', 'Orca']].filter(([key]) => s?.[key]?.enabled).map(([key, label]) => el('span', {
     class: `flow-node client-${key}`, title: s?.[key]?.enabled ? '通道已开启' : '通道已关闭',
   }, [el('span', { class: s?.[key]?.enabled ? 'client-lamp' : 'dot dot-off' }), el('span', { class: 'flow-key', text: label })]));
   const anyChannel = inject?.enabled || s?.antigravity?.enabled || s?.orca?.enabled;
-  nodes.push(providersNode, sep(gatewayRunning && !!anyChannel), gatewayNode, sep(!!anyChannel), codexNode, ...additions);
-  dom.flow.replaceChildren(...nodes);
+  nodes.push(providersNode, sep(gatewayRunning && !!anyChannel), gatewayNode, sep(!!anyChannel), ...(inject?.enabled ? [codexNode] : []), ...additions, !anyChannel ? el('span', { class: 'muted', text: '未接通客户端' }) : null);
+  dom.flow.replaceChildren(...nodes.filter(Boolean));
 }
 
 function updateUsageBadge(badge = dom.nav?.querySelector('[data-badge="usage"]')) {
@@ -2009,12 +1903,13 @@ function renderCurrent(force = false, options = {}) {
 function navigate(view) {
   if (view === 'clients') view = lastClientView;
   if (!VIEW_META[view]) return;
-  if (view === 'weixin' && state.plugins.length && !state.plugins.some((plugin) => plugin.id === 'weixin' && plugin.installed)) return;
   if (view === state.view) return;
   const token = ++viewTransitionToken;
   state.view = view;
-  if (VIEW_META[view].clientIcon) lastClientView = view;
-  if (view === 'codex') state.loaded.codexPreview = false;
+  if (VIEW_META[view].clientIcon) {
+    lastClientView = view;
+    try { window.localStorage?.setItem(CLIENT_TAB_KEY, view); } catch { /* optional */ }
+  }
   if (view === 'antigravity') state.loaded.agy = false;
   if (view === 'orca') state.loaded.orca = false;
   syncUsageAutoRefresh();
@@ -2032,7 +1927,6 @@ function navigate(view) {
 }
 
 const LOADER_BY_KEY = {
-  codexPreview: [loadCodexPreview, 'Codex 配置'],
   agy: [loadAgy, 'Antigravity 状态'],
   orca: [loadOrca, 'Orca 状态'],
   status: [loadStatus, '全局状态'],
@@ -2044,7 +1938,8 @@ const LOADER_BY_KEY = {
   usage: [loadUsage, '使用量统计'],
   logs: [loadLogs, '使用量日志'],
   peer: [loadPeer, '对等共享状态'],
-  weixin: [loadWeixin, '微信连接配置'],
+  startup: [loadStartup, '启动设置'],
+  update: [loadUpdate, '更新状态'],
   plugins: [loadPlugins, '插件列表'],
 };
 
@@ -2090,6 +1985,9 @@ const ctx = {
   relaunchChatGpt,
   checkForUpdates,
   startUpdateDownload,
+  renderNetworkControl,
+  renderStartupControl,
+  saveThemePreference,
   openModal,
   closeModal,
   isModalOpen,
@@ -2134,23 +2032,12 @@ function subscribe() {
     logLocal('warn', `订阅更新事件失败: ${describeError(err)}`);
   }
   try {
-    // 微信连接状态：主进程每次状态变化都会推送；页面自己的状态轮询会刷新状态卡，
-    // 这里不整页重渲染，避免打断正在编辑的连接设置。
-    api.onWeixinStatus?.((next) => {
-      if (!next || typeof next !== 'object') return;
-      state.weixin = { ...(state.weixin || {}), status: next };
-    });
-  } catch (err) {
-    logLocal('warn', `订阅微信连接状态失败: ${describeError(err)}`);
-  }
-  try {
     api.onPluginChange?.((event) => {
       const next = event && event.plugin;
       if (next && typeof next === 'object') {
         state.plugins = state.plugins.some((plugin) => plugin.id === next.id)
           ? state.plugins.map((plugin) => plugin.id === next.id ? next : plugin)
           : [...state.plugins, next];
-        if (state.view === 'weixin' && next.id === 'weixin' && !next.installed) state.view = 'plugins';
         renderChrome();
         renderCurrent(true, { preserveScrollTop: true });
       } else {
@@ -2174,15 +2061,17 @@ function subscribe() {
 
 function updatePeerStatus(status) {
   state.peer = status.peer;
-  if (state.view === 'settings' || state.view === 'home') renderCurrent(false, { preserveScrollTop: true });
+  if (state.view === 'settings') renderCurrent(false, { preserveScrollTop: true });
 }
 
 // ============ 静态 DOM 接线 ============
 function wireStaticDom() {
-  dom.nav.addEventListener('click', (e) => {
+  const navigateFromButton = (e) => {
     const btn = e.target.closest('.nav-item');
     if (btn && btn.dataset.view) navigate(btn.dataset.view);
-  });
+  };
+  dom.nav.addEventListener('click', navigateFromButton);
+  dom.sidebarBottom?.addEventListener('click', navigateFromButton);
 
   // 焦点离开输入框后再补上被跳过的渲染；弹窗输入也要保护背景页面。
   const flushPendingRender = () => {
@@ -2246,9 +2135,8 @@ function wireStaticDom() {
 
 function cacheDom() {
   dom.nav = document.getElementById('nav');
-  dom.sidebarUpdateQuick = document.getElementById('sidebar-update-quick');
+  dom.sidebarBottom = document.getElementById('sidebar-bottom');
   dom.sidebarActions = document.getElementById('sidebar-actions');
-  dom.sidebarFoot = document.getElementById('sidebar-foot');
   dom.viewTitle = document.getElementById('view-title');
   dom.viewSub = document.getElementById('view-sub');
   dom.clientPicker = document.getElementById('client-picker');
@@ -2290,6 +2178,7 @@ function renderPreloadMissing() {
 
 async function boot() {
   cacheDom();
+  restoreLastClient();
   wireStaticDom();
   renderChrome();
   setLogOpen(false);

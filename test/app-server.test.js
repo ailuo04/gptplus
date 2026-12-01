@@ -18,8 +18,8 @@ const {
 test('app-server: 参数构造把 -c 覆盖放在 app-server 子命令之前', () => {
   assert.deepEqual(buildAppServerArgs({}), ['app-server']);
   assert.deepEqual(
-    buildAppServerArgs({ configOverrides: ['model_providers.gptplus.http_headers.X-Gptplus-Source=weixin'] }),
-    ['-c', 'model_providers.gptplus.http_headers.X-Gptplus-Source=weixin', 'app-server'],
+    buildAppServerArgs({ configOverrides: ['model_providers.gptplus.http_headers.X-Example=test'] }),
+    ['-c', 'model_providers.gptplus.http_headers.X-Example=test', 'app-server'],
   );
 });
 

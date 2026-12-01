@@ -383,8 +383,8 @@ async function createCodexAppServer(opts = {}) {
   async function initialize() {
     await request('initialize', {
       clientInfo: {
-        name: opts.clientInfo?.name || 'gptplus-weixin',
-        title: opts.clientInfo?.title || 'gpt++ 微信连接',
+        name: opts.clientInfo?.name || 'gptplus',
+        title: opts.clientInfo?.title || 'gpt++',
         version: String(opts.appVersion || '0.0.0'),
       },
       capabilities: {

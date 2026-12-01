@@ -123,7 +123,7 @@ async function resolveCodexCli(opts = {}) {
   if (shim) return { path: shim, source: 'path-shim' };
 
   // 桌面版托管 CLI 会把 app-server 转交给运行中的 ChatGPT 进程；放在独立
-  // CLI 之后，保证「停止微信连接」能结束自己拉起的服务。
+  // CLI 之后，保证调用方能单独回收自己拉起的服务。
   const desktop = managedDesktopCodex();
   if (desktop) return desktop;
 

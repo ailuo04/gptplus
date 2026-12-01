@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { AGY_CATALOG_HEADER } = require('./antigravity-models.js');
@@ -45,11 +46,16 @@ function powershell(env) {
   return path.join(envValue(env, 'SYSTEMROOT') || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 }
 
-function createAntigravityCli({ gateway, env = process.env, run = exec, resolve = resolveAgy } = {}) {
+function agyConfigDir(clientHome) {
+  return path.join(clientHome, '.gemini', 'antigravity-cli');
+}
+
+function createAntigravityCli({ gateway, clientHome = os.homedir(), env = process.env, run = exec, resolve = resolveAgy } = {}) {
   let launched = null;
+  const configDir = agyConfigDir(clientHome);
   async function status() {
     const executable = resolve(env);
-    if (!executable) return { installed: false, error: '未找到 agy.exe；请安装 Antigravity CLI 或将其加入 PATH。' };
+    if (!executable) return { installed: false, configDir, error: '未找到 agy.exe；请安装 Antigravity CLI 或将其加入 PATH。' };
     let version = null;
     try {
       const { stdout } = await run(executable, ['--version', '--json'], { env: cleanEnvironment(env), windowsHide: true, timeout: 4000 });
@@ -61,7 +67,7 @@ function createAntigravityCli({ gateway, env = process.env, run = exec, resolve 
     if (launched?.pid) {
       try { process.kill(launched.pid, 0); running = true; } catch { launched = null; }
     }
-    return { installed: true, executable, version, running, pid: running ? launched.pid : null, gatewayMode: running && launched.gatewayMode };
+    return { installed: true, configDir, executable, version, running, pid: running ? launched.pid : null, gatewayMode: running && launched.gatewayMode };
   }
   async function launch({ cwd, gatewayMode, autoCompactThreshold }) {
     const executable = resolve(env);
@@ -85,4 +91,4 @@ function createAntigravityCli({ gateway, env = process.env, run = exec, resolve 
   return { status, launch };
 }
 
-module.exports = { createAntigravityCli, gatewayEnvironment, cleanEnvironment, envValue, resolveExe, powershell };
+module.exports = { createAntigravityCli, agyConfigDir, gatewayEnvironment, cleanEnvironment, envValue, resolveExe, powershell };

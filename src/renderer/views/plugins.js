@@ -150,7 +150,7 @@ function openBalanceConfig(ctx, plugin) {
       ctx.el('p', { class: 'setting-desc', text: '为每个已有提供商选择 Sub2API 或 New API。插件只读取固定额度接口，不发起模型请求；API Key 留在本机主进程，不会发送到 ChatGPT 页面。' }),
       ctx.el('label', { class: 'plugin-config-option' }, [balanceEnabled, ctx.el('span', { class: 'plugin-config-option-copy' }, [ctx.el('strong', { text: '显示当前模型额度' }), ctx.el('span', { class: 'hint', text: '将额度并入四项用量信息栏' })])]),
       fields.size ? ctx.el('div', { class: 'plugin-config-options balance-provider-list' }, rows)
-        : ctx.el('p', { class: 'hint', text: '没有可用的已保存 API Key 提供商。请先在任一客户端的「提供商管理」添加服务配置。' }),
+        : ctx.el('p', { class: 'hint', text: '没有可用的已保存 API Key 提供商。请先在「提供商」页面添加服务配置。' }),
       ctx.el('label', { class: 'field' }, [
         ctx.el('span', { class: 'label', text: '自动刷新间隔（秒）' }), seconds,
         ctx.el('span', { class: 'hint', text: '范围 10–86400 秒，默认 60 秒。刷新只调用额度查询接口。' }),
@@ -604,60 +604,11 @@ function openVoiceConfig(ctx, plugin) {
   modal.classList.add('is-plugin-config');
 }
 
-function openCatalogEnableConfirmation(ctx, plugin) {
-  const submitLabel = ctx.el('span', { text: '备份并启用' });
-  const submit = ctx.el('button', { class: 'btn btn-accent btn-sm', type: 'button', on: { click: () => {
-    if (viewState.busy.has(plugin.id)) return;
-    submit.disabled = true;
-    submitLabel.textContent = '复制和校验中…';
-    void runPluginAction(ctx, plugin.id,
-      () => ctx.api.setPluginEnabled({ id: plugin.id, enabled: true }),
-      '本地市场已注册，请重启 ChatGPT 并在「个人」中选择安装',
-    ).then((saved) => {
-      if (saved) { ctx.markRelaunchNeeded?.(); ctx.closeModal(); }
-      else { submit.disabled = false; submitLabel.textContent = '备份并启用'; }
-    });
-  } } }, [ctx.icon('check', 13), submitLabel]);
-  const modal = ctx.openModal(ctx.el('section', {
-    class: 'modal plugin-config-modal',
-    attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '启用 ChatGPT 插件目录修复' },
-  }, [
-    ctx.el('header', { class: 'modal-head' }, [ctx.el('div', { class: 'modal-title', text: '启用插件目录修复' })]),
-    ctx.el('div', { class: 'modal-body plugin-config-body' }, [
-      ctx.el('p', { class: 'setting-desc', text: '将 ChatGPT 已同步的插件示例复制到 gpt++ 数据目录并注册为独立本地市场。启用前会备份 Codex 配置；停用时只移除 gpt++ 写入的配置。' }),
-      ctx.el('p', { class: 'setting-desc', text: '重启 ChatGPT 后请在「个人」中的本地市场选择并安装插件，开启新会话使用。此功能不能恢复远程公共目录或原有安装记录，联网插件仍需正常登录和授权。' }),
-      ctx.el('p', { class: 'setting-desc', text: '首次复制和校验可能需要几十秒，请保持 gpt++ 运行。' }),
-    ]),
-    ctx.el('div', { class: 'modal-foot' }, [
-      ctx.el('button', { class: 'btn btn-ghost btn-sm', type: 'button', on: { click: () => ctx.closeModal() } }, [ctx.el('span', { text: '取消' })]),
-      submit,
-    ]),
-  ]));
-  modal.classList.add('is-plugin-config');
-}
-
-function catalogStatusText(plugin) {
-  const status = plugin.catalogStatus;
-  if (!status) return '刷新市场以检查本机缓存与配置状态';
-  if (status.error) return status.error;
-  if (status.needsMigration) return '旧版目录或本地副本不可用，请点击检查并修复';
-  if (plugin.enabled && !status.configured) return '本地配置未生效，请点击检查并修复';
-  const count = status.catalogCount || 0;
-  return plugin.enabled ? `本地市场已注册（${count} 个条目）；重启 ChatGPT 后在「个人」选择安装` : `本机缓存：${count} 个条目；启用后复制并注册`;
-}
-
 function configureButton(ctx, plugin) {
   if (!plugin.installed) return null;
   if (plugin.id === 'custom-imagegen') {
     return ctx.el('button', { class: 'btn btn-ghost btn-sm', type: 'button', on: { click: () => openImageConfig(ctx, plugin) } },
       [ctx.icon('plug', 13), ctx.el('span', { text: '配置' })]);
-  }
-  if (plugin.id === 'weixin') {
-    return ctx.el('button', {
-      class: 'btn btn-ghost btn-sm',
-      type: 'button',
-      on: { click: () => ctx.navigate('weixin') },
-    }, [ctx.icon('plug', 13), ctx.el('span', { text: '配置' })]);
   }
   if (plugin.id === 'usage-statusline') {
     return ctx.el('button', {
@@ -692,19 +643,13 @@ function renderPluginCard(ctx, plugin) {
         on: {
           click: () => {
             if (plugin.id === 'custom-imagegen' && !plugin.enabled) { openImageEnableConfirmation(ctx, plugin); return; }
-            if (plugin.id === 'chatgpt-plugin-catalog' && !plugin.enabled) {
-              openCatalogEnableConfirmation(ctx, plugin);
-              return;
-            }
             void runPluginAction(
               ctx, plugin.id,
               () => ctx.api.setPluginEnabled({ id: plugin.id, enabled: !plugin.enabled }),
               plugin.id === 'custom-imagegen'
                 ? '自定义生图已停用，请重启 ChatGPT 并开启新对话'
-                : plugin.id === 'chatgpt-plugin-catalog'
-                ? '已移除 gpt++ 插件目录配置，请重启 ChatGPT'
                 : plugin.enabled ? `${plugin.name}已停用` : `${plugin.name}已启用`,
-            ).then((saved) => { if (saved && ['chatgpt-plugin-catalog', 'custom-imagegen'].includes(plugin.id)) ctx.markRelaunchNeeded?.(); });
+            ).then((saved) => { if (saved && plugin.id === 'custom-imagegen') ctx.markRelaunchNeeded?.(); });
           },
         },
       }, [ctx.el('span', { class: 'switch-thumb' })])
@@ -720,7 +665,7 @@ function renderPluginCard(ctx, plugin) {
             ctx,
             plugin.id,
             () => ctx.api.uninstallPlugin(plugin.id),
-            plugin.id === 'custom-imagegen' ? '已停用生图技能并保留服务配置，请重启 ChatGPT' : plugin.id === 'chatgpt-plugin-catalog' ? '已卸载并移除 gpt++ 插件目录配置，请重启 ChatGPT' : `${plugin.name}已卸载，配置已保留`,
+            plugin.id === 'custom-imagegen' ? '已停用生图技能并保留服务配置，请重启 ChatGPT' : `${plugin.name}已卸载，配置已保留`,
           ).then((saved) => { if (saved && plugin.id === 'custom-imagegen') ctx.markRelaunchNeeded?.(); }),
         },
       }, [ctx.icon('trash', 13), ctx.el('span', { text: '卸载' })])
@@ -739,43 +684,16 @@ function renderPluginCard(ctx, plugin) {
       }, [ctx.icon('download', 13), ctx.el('span', { text: '安装' })]);
 
   const configure = configureButton(ctx, plugin);
-  const repair = plugin.id === 'chatgpt-plugin-catalog' && plugin.enabled
-    ? ctx.el('button', {
-        class: 'btn btn-ghost btn-sm', type: 'button', disabled: busy ? true : null,
-        on: { click: () => void runPluginAction(ctx, plugin.id,
-          () => ctx.api.setPluginEnabled({ id: plugin.id, enabled: true }),
-          '本地市场已检查，请重启 ChatGPT 并在「个人」中选择安装',
-        ).then((saved) => { if (saved) ctx.markRelaunchNeeded?.(); }) },
-      }, [ctx.icon('refresh', 13), ctx.el('span', { text: busy ? '复制和校验中…' : '检查并修复' })])
-    : null;
-  const actions = [configure, repair, action].filter(Boolean);
-  return ctx.el('article', { class: 'plugin-card' }, [
-    ctx.el('header', { class: 'plugin-card-head' }, [
-      ctx.el('div', { class: 'plugin-card-mark' }, [ctx.icon(plugin.icon, 20)]),
-      ctx.el('div', { class: 'plugin-card-title' }, [
-        ctx.el('div', { class: 'plugin-card-title-row' }, [
-          ctx.el('h2', { text: plugin.name }),
-          ctx.el('span', { class: `chip ${statusClass(plugin)}`, text: statusLabel(plugin) }),
-        ]),
-        ctx.el('div', { class: 'plugin-card-meta' }, [
-          ctx.el('span', { text: `${plugin.category} · v${plugin.version}` }),
-          ctx.el('span', { text: plugin.builtIn ? '内置插件' : '第三方插件' }),
-        ]),
-      ]),
-      toggle,
-    ]),
-    ctx.el('div', { class: 'plugin-card-body' }, [
+  const actions = [configure, action].filter(Boolean);
+  return ctx.el('article', { class: 'card plugin-card' }, [
+    ctx.el('div', { class: 'plugin-card-mark' }, [ctx.icon(plugin.icon, 19)]),
+    ctx.el('div', { class: 'plugin-card-title' }, [
+      ctx.el('div', { class: 'plugin-card-title-row' }, [ctx.el('h2', { text: plugin.name }),
+        ctx.el('span', { class: `chip ${statusClass(plugin)}`, text: statusLabel(plugin) })]),
       ctx.el('p', { class: 'plugin-card-description', text: plugin.description }),
-      ctx.el('p', { class: 'plugin-card-detail', text: plugin.detail }),
-      plugin.id === 'custom-imagegen' && plugin.installed
-        ? ctx.el('p', { class: 'plugin-card-detail', text: imageStatusText(plugin) }) : null,
-      plugin.id === 'chatgpt-plugin-catalog'
-        ? ctx.el('p', { class: 'plugin-card-detail', text: catalogStatusText(plugin) }) : null,
-    ].filter(Boolean)),
-    ctx.el('footer', { class: 'plugin-card-foot' }, [
-      ctx.el('span', { class: 'hint', text: plugin.id === 'custom-imagegen' ? '固定路由；gpt++ 与网关需保持运行' : plugin.id === 'weixin' ? '扫码登录与运行状态在配置页管理' : plugin.id === 'voice-input' ? '麦克风按钮会注入到 ChatGPT 输入框' : plugin.id === 'chatgpt-plugin-catalog' ? '本地市场；不更改登录授权' : '数据仅在本机处理' }),
-      ctx.el('div', { class: 'plugin-card-actions' }, actions),
+      plugin.id === 'custom-imagegen' && plugin.installed ? ctx.el('p', { class: 'hint', text: imageStatusText(plugin) }) : null,
     ]),
+    ctx.el('div', { class: 'plugin-card-actions' }, [toggle, ...actions]),
   ]);
 }
 
@@ -786,20 +704,10 @@ export function renderPlugins(root, ctx, actions) {
       class: 'btn btn-ghost btn-sm',
       type: 'button',
       on: { click: () => void ctx.reload('plugins') },
-    }, [ctx.icon('refresh', 13), ctx.el('span', { text: '刷新市场' })]),
+    }, [ctx.icon('refresh', 13), ctx.el('span', { text: '刷新' })]),
   );
 
-  const installed = plugins.filter((plugin) => plugin.installed).length;
-  root.replaceChildren(
-    ctx.el('section', { class: 'plugins-intro' }, [
-      ctx.el('div', { class: 'plugins-intro-mark' }, [ctx.icon('box', 19)]),
-      ctx.el('div', { class: 'plugins-intro-copy' }, [
-        ctx.el('h2', { text: '按需安装功能' }),
-        ctx.el('p', { text: `市场中的插件随 gpt++ 发布，安装后可以单独配置、启用或卸载。当前已安装 ${installed} 个插件。` }),
-      ]),
-    ]),
-    ctx.el('div', { class: 'plugin-market-grid' }, plugins.map((plugin) => renderPluginCard(ctx, plugin))),
-  );
+  root.replaceChildren(ctx.el('div', { class: 'plugin-market-grid' }, plugins.map((plugin) => renderPluginCard(ctx, plugin))));
 }
 
 

@@ -15,23 +15,18 @@ const { createUsageStore } = require('./usage-store.js');
 const { createUsageLiveReader } = require('./usage-live.js');
 const { createGateway } = require('./gateway/server.js');
 const { createSystemProxyFetch } = require('./system-proxy.js');
-const { createWeixinConnect } = require('./weixin-connect.js');
-const { createTaskMonitor } = require('./task-monitor.js');
 const { slugForProvider, orderModels, modelKey, normalizeClientIds, effectiveModelClients } = require('./model-utils.js');
 const { redactDiagnostic } = require('./redact.js');
 const { createRemoteProviders, createRemoteSync, remoteProviderId } = require('./peer-sharing.js');
 const { createPluginManager } = require('./plugin-manager.js');
 const { createImageGeneration } = require('./image-generation.js');
 const { createImagegenSkill } = require('./imagegen-skill.js');
-const { createChatGptPluginRecovery } = require('./chatgpt-plugin-recovery.js');
 const { createConfigFiles } = require('./client-config-files.js');
-const { createClientConfig } = require('./client-config.js');
 const { createAntigravityCli } = require('./antigravity-cli.js');
 const { createOrcaController } = require('./orca-controller.js');
 
 /**
  * @param {{ onStatus?: (s:any)=>void, onLog?: (e:any)=>void, appVersion?: string,
- *           onWeixinStatus?: (s:any)=>void,
  *           secretStorage?: { isAvailable?: () => boolean, encrypt: (text:string) => Buffer|Uint8Array,
  *             decrypt: (bytes:Buffer) => string } }} [opts]
  */
@@ -39,7 +34,6 @@ async function createContext(opts = {}) {
   const {
     onStatus = () => {},
     onLog = () => {},
-    onWeixinStatus = () => {},
     appVersion = '0.0.0',
     secretStorage = null,
     clientHome = paths.HOME,
@@ -53,7 +47,6 @@ async function createContext(opts = {}) {
   const files = createConfigFiles(paths.BACKUP_DIR);
   const codexFile = files.file('codex', paths.CODEX_CONFIG_PATH, 'toml');
   const codex = createCodexConfig({ store, catalog, paths, configFile: codexFile });
-  const clientConfig = createClientConfig({ files, codexFile, home: clientHome });
   const providerClient = createProviderClient({ store, fetchImpl: network });
   const balanceEvents = new Set();
   const providerBalance = createProviderBalanceClient({ fetchImpl: network });
@@ -82,9 +75,6 @@ async function createContext(opts = {}) {
   syncBalanceRuntime();
   plugins.onChange((event) => { if (event?.plugin?.id === 'usage-statusline') syncBalanceRuntime(); });
   const imageGeneration = createImageGeneration({ plugins, fetchImpl: network });
-  const chatgptPluginRecovery = createChatGptPluginRecovery({
-    codexHome: paths.CODEX_HOME, configPath: paths.CODEX_CONFIG_PATH, appDir: paths.APP_DIR, backup: codex.backup,
-  });
   const imagegenSkill = createImagegenSkill({
     codexHome: paths.CODEX_HOME, configPath: paths.CODEX_CONFIG_PATH,
     appConfigPath: paths.CONFIG_PATH, backup: codex.backup,
@@ -98,11 +88,8 @@ async function createContext(opts = {}) {
     const peerSecrets = (cfg.remoteSync.connections || []).map((connection) => ({
       baseUrl: connection.baseUrl, apiKey: connection.authToken, headers: {},
     }));
-    const weixinSecrets = cfg.weixin && cfg.weixin.token
-      ? [{ baseUrl: cfg.weixin.baseUrl, apiKey: cfg.weixin.token, headers: {} }]
-      : [];
     const full = redactDiagnostic({ at: Date.now(), level: 'info', ...entry }, [
-      ...store.providers(), ...peerSecrets, ...weixinSecrets,
+      ...store.providers(), ...peerSecrets,
       { ...plugins.config('custom-imagegen'), headers: {} },
     ]);
     logStore.append(full);
@@ -121,23 +108,6 @@ async function createContext(opts = {}) {
     }
   }
 
-  // 微信连接：iLink 长轮询收发消息，每个联系人映射到独立的 Codex app-server thread。
-  const weixinConnect = createWeixinConnect({
-    store,
-    log: (e) => log(e),
-    onEvent: onWeixinStatus,
-    stateDir: paths.APP_DIR,
-    fetchImpl: network,
-    appVersion,
-  });
-  const taskMonitor = createTaskMonitor({
-    log: (e) => log(e),
-    onNotify: (event) => {
-      if (plugins.isActive('weixin')) return weixinConnect.notifyTask(event);
-      return null;
-    },
-  });
-
   const gateway = createGateway({
     store,
     paths,
@@ -145,11 +115,9 @@ async function createContext(opts = {}) {
     log: (e) => log(e),
     usageLive,
     imageGeneration,
-    taskObserver: taskMonitor,
   });
-  const antigravity = createAntigravityCli({ gateway });
+  const antigravity = createAntigravityCli({ gateway, clientHome });
   const orca = createOrcaController({ gateway });
-  taskMonitor.start();
 
   function models() {
     const out = [];
@@ -366,14 +334,12 @@ async function createContext(opts = {}) {
     store,
     catalog,
     codex,
-    clientConfig,
+    clientHome,
     antigravity,
     orca,
     providerClient,
     network,
     gateway,
-    weixinConnect,
-    taskMonitor,
     log,
     logs: () => logStore.all(),
     usage: () => usageStore.all(),
@@ -388,7 +354,6 @@ async function createContext(opts = {}) {
     },
     imageGeneration,
     imagegenSkill,
-    chatgptPluginRecovery,
     clearUsage: (mode = 'all') => {
       const preserveTrend = mode === 'details';
       if (mode !== 'all' && !preserveTrend) throw new Error('无效的数据清空模式');

@@ -1,8 +1,8 @@
-// 客户端内的提供商管理：卡片、配置转移和编辑表单（含动态模型行、从 /models 拉取）。
+// 独立提供商资源池：卡片、配置转移和编辑表单（含动态模型行、从 /models 拉取）。
 //
 // 安全：所有用户/接口字符串都经 textContent（el 的 text）或 setAttribute 进入 DOM。
 
-import { CLIENT_NAMES, CLIENT_ORDER, normalizeClientList, providerHasClient, clientButton, clientPanel, providerModelAssignments } from './client-ui.js';
+import { CLIENT_NAMES, CLIENT_ORDER, normalizeClientList, clientButton } from './client-ui.js';
 
 const API_LABELS = { openai: 'OpenAI 兼容', responses: 'Responses 透传', anthropic: 'Anthropic' };
 const MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024;
@@ -14,7 +14,7 @@ const viewState = {
   revealed: {},
   toggling: {},
   scoping: new Map(),
-  selected: new Map(),
+  remoteExpanded: false,
 };
 
 let providerDropGuardInstalled = false;
@@ -90,146 +90,75 @@ export function installProviderDropGuard(ctx) {
   providerDropGuardInstalled = true;
 }
 
-/** 渲染当前客户端的提供商管理面板；配置导入、导出仍支持全部提供商。 */
-export function renderProviders(ctx, target) {
-  const { el, icon, state } = ctx;
-  installProviderDropGuard(ctx);
+/** 独立资源池：所有客户端共用，配置转移只在对话框内选择提供商。 */
+export function renderProvidersView(root, ctx, actions) {
+  const { el, state } = ctx;
   const providers = state.providers || [];
-  // 保存队列结束前不移走正在操作的卡片，即使中间一次保存已清空当前客户端。
-  const assigned = providers.filter((p) => providerHasClient(p, target) || viewState.scoping.get(p.id)?.initialClients.includes(target));
-  const assignedIds = new Set(assigned.map((p) => p.id));
-  const available = providers.filter((p) => !assignedIds.has(p.id));
-  const selected = viewState.selected.get(target) || new Set();
-  viewState.selected.set(target, selected);
-  for (const id of selected) if (!assignedIds.has(id)) selected.delete(id);
-
-  const actions = el('div', { class: 'toolbar client-provider-actions' }, [
+  const add = () => openProviderForm(ctx);
+  actions.replaceChildren(
     clientButton(ctx, '导入配置', () => openImportDialog(ctx), { icon: 'folder' }),
-    clientButton(ctx, '导出全部', () => openExportDialog(ctx), {
-      icon: 'download', title: '备份所有客户端的提供商与分配配置',
-    }),
-    clientButton(ctx, '添加提供商', () => openProviderForm(ctx, null, { defaultClients: [target] }), {
-      icon: 'plus', tone: 'btn-primary',
-    }),
-  ]);
-  const content = assigned.length
-    ? el('div', { class: 'grid' }, assigned.map((provider) => providerCard(ctx, provider, target, selected)))
-    : el('div', { class: 'empty' }, [
-        el('div', { class: 'empty-glyph' }, [icon('plug', 20)]),
-        el('div', { class: 'empty-title', text: providers.length ? '当前客户端还没有接入提供商' : '还没有任何提供商' }),
-        el('div', { class: 'empty-text', text: available.length
-          ? '可在下方接入已有提供商，无需重新填写 API Key。'
-          : '点击「添加提供商」填写接口信息，或导入便携加密配置。' }),
+    clientButton(ctx, '导出配置', () => openExportDialog(ctx), { icon: 'download', disabled: !providers.length }),
+    clientButton(ctx, '添加提供商', add, { icon: 'plus', tone: 'btn-primary' }),
+  );
+  const local = providers.length
+    ? el('div', { class: 'provider-list' }, providers.map((p) => providerCard(ctx, p)))
+    : el('div', { class: 'empty card' }, [
+        el('div', { class: 'empty-title', text: '还没有任何提供商' }),
+        el('p', { class: 'hint', text: '连接第一个模型服务，或拖入加密备份文件恢复配置。' }),
+        el('div', { class: 'toolbar' }, [clientButton(ctx, '添加第一个提供商', add, { icon: 'plus' }),
+          clientButton(ctx, '导入加密配置', () => openImportDialog(ctx), { icon: 'folder' })]),
       ]);
-  const pool = available.length ? el('div', { class: 'wb-pool-tray' }, [
-    el('span', { class: 'wb-pool-label', text: `接入已有提供商（${available.length}）` }),
-    el('div', { class: 'wb-pool-chips' }, available.map((provider) => clientButton(
-      ctx,
-      `${provider.name || provider.id} (${(provider.models || []).length})`,
-      () => toggleProviderClientScope(ctx, provider, target),
-      { icon: 'plus', iconSize: 11, size: 'btn-xs', className: 'wb-pool-btn', title: `接入 ${CLIENT_NAMES[target]}` },
-    ))),
-  ]) : null;
-  return clientPanel(ctx, '提供商管理', [
-    transferZone(ctx),
-    content,
-    pool,
-    assigned.length ? el('div', { class: 'toolbar' }, [
-      clientButton(ctx, `导出选中（${selected.size}）`, () => openExportDialog(ctx, [...selected]), {
-        icon: 'download', tone: 'btn-accent', disabled: selected.size === 0,
-      }),
-    ]) : null,
-  ], { tone: target, className: 'client-providers-card', description: `${assigned.length} 个已接入`, trailing: actions });
+  root.replaceChildren(local);
+  const remote = remoteModelsPanel(ctx);
+  if (remote) root.append(remote);
 }
 
-function transferZone(ctx) {
-  const { el, icon } = ctx;
-  const zone = el('section', {
-    class: 'provider-transfer-zone',
-    attrs: { 'aria-label': '提供商配置导入区' },
-    on: {
-      dragenter: (event) => {
-        event.preventDefault();
-        zone.classList.add('is-dragover');
-      },
-      dragover: (event) => {
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
-        zone.classList.add('is-dragover');
-      },
-      dragleave: (event) => {
-        if (!event.relatedTarget || !zone.contains?.(event.relatedTarget)) zone.classList.remove('is-dragover');
-      },
-      drop: (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        clearProviderDropVisual();
-        zone.classList.remove('is-dragover');
-        void openImportDialog(ctx, event.dataTransfer?.files);
-      },
-    },
-  }, [
-    el('div', { class: 'provider-transfer-zone-icon' }, [icon('box', 17)]),
-    el('div', { class: 'grow' }, [
-      el('div', { class: 'provider-transfer-zone-title', text: '将便携加密配置文件拖入窗口任意位置即可导入' }),
-      el('div', { class: 'hint', text: '也可点击选择文件；完整配置由应用内解密后写入本机配置' }),
-    ]),
-    el('button', {
-      class: 'btn btn-sm btn-ghost',
-      type: 'button',
-      on: { click: () => openImportDialog(ctx) },
-    }, [icon('folder', 13), el('span', { text: '选择文件' })]),
+function remoteModelsPanel(ctx) {
+  const { el, state } = ctx;
+  const models = (state.models || []).filter((model) => model.remote && !model.hidden);
+  if (!models.length) return null;
+  const panel = el('details', { class: 'card provider-remote-models', attrs: { open: viewState.remoteExpanded ? '' : null },
+    on: { toggle: (event) => { viewState.remoteExpanded = event.currentTarget.open; } } }, [
+    el('summary', { text: `远端共享模型 · ${models.length} 个` }),
+    el('p', { class: 'hint', text: '此处在本机全局启停远端模型；各端的分配在客户端页管理。' }),
+    ...models.map((model) => {
+      const name = model.label || model.modelId;
+      const button = el('button', {
+        class: 'switch', type: 'button', role: 'switch',
+        attrs: { 'aria-checked': String(!!model.enabled), 'aria-label': `全局启用 ${name}` },
+        on: { click: async () => {
+          if (button.disabled) return;
+          button.disabled = true;
+          const enabled = button.getAttribute('aria-checked') !== 'true';
+          try {
+            const next = await ctx.api.setRemoteModelEnabled({ providerId: model.providerId, modelId: model.modelId, enabled });
+            if (next) state.status = next;
+            button.setAttribute('aria-checked', String(enabled));
+            markRelaunchIfInjected(ctx);
+            await ctx.reload('providers', { preserveScrollTop: true });
+          } catch (error) { ctx.toastError(error, '修改远端模型状态失败'); }
+          finally { button.disabled = false; }
+        } },
+      });
+      return el('div', { class: 'provider-remote-row' }, [
+        el('span', { class: 'ellipsis', title: `${name} · ${model.providerName}`, text: `${name} · ${model.providerName}` }), button,
+      ]);
+    }),
   ]);
-  return zone;
+  return panel;
 }
 
 // ============ 提供商卡片 ============
-function providerCard(ctx, p, target, selection) {
+function providerCard(ctx, p) {
   const { el, icon, maskKey } = ctx;
   const models = p.models || [];
   const enabledModels = models.filter((m) => m.enabled !== false);
   const reasoning = models.filter((m) => m.reasoning).length;
   const isOn = p.enabled !== false;
   const probe = viewState.probe[p.id];
-  const selected = selection.has(p.id);
-
-  // 名称 + Base URL
-  const head = el('div', { class: 'pcard-top' }, [
-    el('label', {
-      class: 'provider-select',
-      title: '选择该提供商用于导出',
-    }, [
-      el('input', {
-        type: 'checkbox',
-        checked: selected ? true : null,
-        attrs: { 'aria-label': `选择提供商 ${p.name || '未命名'}` },
-        on: {
-          change: (event) => {
-            if (event.target.checked) selection.add(p.id);
-            else selection.delete(p.id);
-            ctx.renderCurrent(true, { preserveScrollTop: true });
-          },
-        },
-      }),
-      el('span', { class: 'provider-select-mark', 'aria-hidden': 'true' }),
-    ]),
-    el('div', { class: 'grow' }, [
-      el('div', { class: 'pcard-name ellipsis', text: p.name || '(未命名)' }),
-      el('div', { class: 'mono faint ellipsis', title: p.baseUrl || '', text: p.baseUrl || '未填写 Base URL' }),
-    ]),
-    el('button', {
-      class: 'switch',
-      type: 'button',
-      role: 'switch',
-      title: isOn ? '点击停用该提供商' : '点击启用该提供商',
-      attrs: { 'aria-checked': isOn ? 'true' : 'false', 'aria-label': `${p.name} 启用开关`, 'aria-busy': viewState.toggling[p.id] ? 'true' : null },
-      on: { click: () => toggleProvider(ctx, p) },
-    }),
-  ]);
-
   // 状态徽标
   const chips = el('div', { class: 'pcard-chips' }, [
-    el('span', { class: 'chip', text: API_LABELS[p.api] || p.api || 'OpenAI 兼容' }),
+    el('span', { class: 'chip chip-protocol chip-protocol-' + (Object.hasOwn(API_LABELS, p.api) ? p.api : 'openai'), text: API_LABELS[p.api] || p.api || 'OpenAI 兼容' }),
     el('span', {
       class: 'chip ' + (isOn ? 'chip-ok' : ''),
       text: isOn ? '已启用' : '已停用',
@@ -239,7 +168,7 @@ function providerCard(ctx, p, target, selection) {
       ? el('span', { class: 'chip', text: `${models.length - enabledModels.length} 个未启用` })
       : null,
     reasoning ? el('span', { class: 'chip', text: `${reasoning} 个支持推理` }) : null,
-    p.hasKey === false ? el('span', { class: 'chip chip-warn', text: '缺少 API Key' }) : null,
+    !p.apiKey ? el('span', { class: 'chip chip-warn', text: '缺少 API Key' }) : null,
   ]);
 
   // API Key（默认打码，点击眼睛显示）
@@ -255,8 +184,8 @@ function providerCard(ctx, p, target, selection) {
       title: revealed ? '当前为明文显示' : '点击右侧图标显示明文',
       text: keyValue,
     }),
-    p.apiKey
-      ? el('button', {
+    el('button', {
+          disabled: !p.apiKey,
           class: 'btn btn-icon',
           type: 'button',
           title: revealed ? '隐藏 API Key' : '显示 API Key',
@@ -264,31 +193,28 @@ function providerCard(ctx, p, target, selection) {
           on: {
             click: () => {
               viewState.revealed[p.id] = !revealed;
-              ctx.renderCurrent(true);
+              ctx.renderCurrent(true, { preserveScrollTop: true });
             },
           },
-        }, [icon(revealed ? 'eyeOff' : 'eye', 13)])
-      : null,
-    p.apiKey
-      ? el('button', {
+        }, [icon(revealed ? 'eyeOff' : 'eye', 13)]),
+    el('button', {
+          disabled: !p.apiKey,
           class: 'btn btn-icon',
           type: 'button',
           title: '复制 API Key',
           attrs: { 'aria-label': '复制 API Key' },
           on: { click: () => ctx.copyText(p.apiKey, ' API Key') },
-        }, [icon('copy', 13)])
-      : null,
+        }, [icon('copy', 13)]),
   ]);
 
   const headerCount = Object.keys(p.headers || {}).length;
   const kv = el('dl', { class: 'pcard-kv' }, [
-    el('dt', { text: 'API Key' }),
-    keyLine,
-    el('dt', { text: '请求头' }),
-    el('dd', {
-      class: 'muted',
-      text: headerCount ? `${headerCount} 个自定义请求头` : '无（仅用默认头）',
-    }),
+    el('div', { class: 'pcard-field' }, [el('dt', { text: 'Base URL' }),
+      el('dd', { class: 'mono pcard-url', title: p.baseUrl, text: p.baseUrl || '—' })]),
+    el('div', { class: 'pcard-field pcard-key' }, [el('dt', { text: 'API Key' }), keyLine]),
+    headerCount ? el('div', { class: 'pcard-field pcard-headers' }, [
+      el('dt', { text: '请求头' }), el('dd', { class: 'muted', text: `${headerCount} 个自定义请求头` }),
+    ]) : null,
   ]);
 
   // 适用客户端分区开关（独立绑定到不同客户端）
@@ -310,7 +236,11 @@ function providerCard(ctx, p, target, selection) {
       })),
   ]);
 
-  const modelAssignments = providerModelAssignments(ctx, p, target);
+  const preview = models.length ? el('div', { class: 'pcard-model-preview', attrs: { 'aria-label': '模型快览' } }, [
+    ...models.slice(0, 8).map((m) => el('span', { class: 'chip' + (m.enabled === false ? ' is-off' : ''),
+      title: (m.enabled === false ? '已停用 · ' : '已启用 · ') + m.id, text: m.label || m.id })),
+    models.length > 8 ? el('span', { class: 'chip', text: `+${models.length - 8}` }) : null,
+  ]) : null;
 
   // 底部动作
   const foot = el('div', { class: 'pcard-foot' }, [
@@ -334,17 +264,19 @@ function providerCard(ctx, p, target, selection) {
       on: { click: () => confirmDeleteProvider(ctx, p) },
     }, [icon('trash', 13)]),
   ]);
-  if (probe) {
-    foot.append(probeResult(ctx, p, probe));
-  }
-
+  foot.append(el('button', {
+    class: 'switch', type: 'button', role: 'switch',
+    title: isOn ? '停用提供商' : '启用提供商',
+    attrs: { 'aria-checked': String(isOn), 'aria-label': `${p.name} 启用开关`, 'aria-busy': viewState.toggling[p.id] ? 'true' : null },
+    on: { click: () => toggleProvider(ctx, p) },
+  }));
   return el('article', { class: 'card pcard' + (isOn ? '' : ' is-off') }, [
-    head,
-    chips,
-    clientScopeRow,
-    kv,
-    modelAssignments,
-    foot,
+    el('div', { class: 'pcard-top' }, [el('div', { class: 'pcard-top-info' }, [
+      el('h2', { class: 'pcard-name ellipsis', title: p.name, text: p.name || '(未命名)' }), chips,
+    ]), foot]),
+    el('div', { class: 'pcard-distribution' }, [kv, clientScopeRow]),
+    preview,
+    probe ? probeResult(ctx, p, probe) : null,
   ]);
 }
 
@@ -943,18 +875,17 @@ function paintProviderClientPill(pill, clientId, active) {
     : `未分配给 ${CLIENT_NAMES[clientId]} · 点击接入该客户端`;
 }
 
-async function toggleProviderClientScope(ctx, p, clientId, pill = null) {
+async function toggleProviderClientScope(ctx, p, clientId, pill) {
   const pending = viewState.scoping.get(p.id);
   const current = pending?.clients ?? normalizeClientList(p.clients, true);
   const active = current.includes(clientId);
-  if (!pill && active) return; // 资源池按钮仅接入；卡片按钮才反转状态。
   const clients = active ? current.filter((id) => id !== clientId) : [...current, clientId];
-  if (pill) paintProviderClientPill(pill, clientId, !active);
+  paintProviderClientPill(pill, clientId, !active);
   if (pending) {
     pending.clients = clients;
     return;
   }
-  const scope = { clients, initialClients: current };
+  const scope = { clients };
   viewState.scoping.set(p.id, scope);
   try {
     // 同一提供商串行保存，合并等待期间的点按。已返回的快照不能盖掉待保存的选择。

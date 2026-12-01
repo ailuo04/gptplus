@@ -24,7 +24,6 @@ function createOrcaController({ gateway, env = process.env, run = exec, resolve 
   const local = Object.fromEntries(Object.entries(cleanEnvironment(env)).filter(([key]) => !/^ORCA_/i.test(key)));
   let launched = null;
   let restarting = false;
-  const rows = (data, field) => Array.isArray(data?.[field]) ? data[field] : [];
 
   async function command(executable, args, child = local, timeout = 6000) {
     if (!executable) throw new Error('未找到 Orca CLI，请安装 Orca 或选择 resources/bin/orca.exe');
@@ -49,29 +48,6 @@ function createOrcaController({ gateway, env = process.env, run = exec, resolve 
         ready: result.runtime?.reachable === true, version: result.runtime?.appVersion || app.version || null,
         gatewayMounted: typeof explicit === 'boolean' ? explicit : null, launchedWithGateway: !!launched };
     } catch { return { installed: true, executable, running: null, error: '无法静默读取 Orca 状态。' }; }
-  }
-
-  async function inspect(manual) {
-    const runtime = await status(manual);
-    if (!runtime.running || !runtime.ready) return { runtime };
-    const commands = { repos: ['repo', 'list'], worktrees: ['worktree', 'ps'], ports: ['ports'], automations: ['automations', 'list'], agents: ['agent', 'installed'], terminals: ['terminal', 'list', '--limit', '100'] };
-    const failures = [];
-    const data = Object.fromEntries(await Promise.all(Object.entries(commands).map(async ([key, args]) => {
-      try { return [key, rows(await command(runtime.executable, args), key)]; }
-      catch { failures.push(key); return [key, []]; }
-    })));
-    // Avoid sending conversation excerpts, repo hook bodies, automation prompts or secrets to the renderer.
-    return { runtime, failures,
-      repos: data.repos.map(({ id, displayName, path, kind }) => ({ id, displayName, path, kind })),
-      worktrees: data.worktrees.filter((row) => !row.isArchived).map(({ worktreeId, repoId, repo, path, branch, displayName, status, liveTerminalCount, agents }) => ({
-        worktreeId, repoId, repo, path, branch, displayName, status, liveTerminalCount,
-        agents: Array.isArray(agents) ? agents.map(({ agentType, state }) => ({ agentType, state })) : [],
-      })),
-      ports: data.ports.map(({ port, protocol, pid, processName }) => ({ port, protocol, pid, processName })),
-      automations: data.automations.map(({ id, name, title, enabled, status, nextRunAt }) => ({ id, name: name || title, enabled, status, nextRunAt })),
-      terminals: data.terminals.map(({ handle, paneTitle, title, worktreeId, agentIdentity, state }) => ({ handle, title: paneTitle || title, worktreeId, agentIdentity, state })),
-      agents: data.agents.map(({ id, name, default: isDefault }) => ({ id, name, isDefault })),
-    };
   }
 
   async function open(manual) {
@@ -109,26 +85,7 @@ function createOrcaController({ gateway, env = process.env, run = exec, resolve 
     } finally { restarting = false; }
   }
 
-  async function createChild(manual, { name, parentId, agent }) {
-    if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,79}$/u.test(name) || !['codex', 'antigravity'].includes(agent)) throw new Error('请输入有效的工作树名称和 Agent');
-    const executable = resolve(manual, env);
-    const [worktrees, agents] = await Promise.all([command(executable, ['worktree', 'ps']), command(executable, ['agent', 'installed'])]);
-    const parent = rows(worktrees, 'worktrees').find((row) => row.worktreeId === parentId && !row.isArchived);
-    if (!parent?.repoId) throw new Error('父工作树已不可用，请刷新列表');
-    if (!rows(agents, 'agents').some(({ id }) => id === agent)) throw new Error('所选 Agent 在此 Orca 实例不可用');
-    const result = await command(executable, ['worktree', 'create', '--repo', `id:${parent.repoId}`, '--parent-worktree', `id:${parentId}`,
-      '--name', name, '--agent', agent, '--setup', 'skip'], local, 60000);
-    return { created: true, launchKind: result.launch?.outcome?.kind || (result.agentTerminalHandle ? 'terminal' : null) };
-  }
-
-  async function openWorkspace(manual, id) {
-    if (typeof id !== 'string' || !id || id.length > 4096) throw new Error('工作树标识无效');
-    const executable = resolve(manual, env);
-    await command(executable, ['worktree', 'activate', '--worktree', `id:${id}`]);
-    return open(manual);
-  }
-
-  return { status, inspect, open, restart, createChild, openWorkspace };
+  return { status, open, restart };
 }
 
 module.exports = { createOrcaController };

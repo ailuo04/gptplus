@@ -31,7 +31,7 @@ const APP = path.join(RENDERER, 'app.js');
 const HTML = path.join(RENDERER, 'index.html');
 const CSS = path.join(RENDERER, 'styles.css');
 
-const VIEW_FILES = ['home.js', 'providers.js', 'models.js', 'usage.js', 'plugins.js', 'settings.js', 'weixin.js', 'codex.js', 'antigravity.js', 'orca.js'];
+const VIEW_FILES = ['home.js', 'providers.js', 'models.js', 'usage.js', 'plugins.js', 'settings.js', 'codex.js', 'antigravity.js', 'orca.js'];
 const JS_FILES = ['app.js', 'request-status.js', ...fs.readdirSync(VIEWS).filter((f) => f.endsWith('.js')).map((f) => path.join('views', f))];
 
 function read(file) {
@@ -134,98 +134,26 @@ test('app.js 引用的每个 DOM id 都存在于 index.html', () => {
   }
 });
 
-test('微信连接作为插件市场配置子页，不占用侧栏主导航', () => {
+test('侧栏只显示一个客户端入口，且只注册现有视图', () => {
   const html = read(HTML);
   const navViews = [...html.matchAll(/data-view="([^"]+)"/g)].map((m) => m[1]).sort();
-  assert.deepEqual(navViews, ['clients', 'home', 'plugins', 'settings', 'usage'], '侧栏只显示一个客户端入口，且不显示微信连接');
-  assert.doesNotMatch(html, /data-view="weixin"/, '微信连接只能从插件市场配置入口进入');
+  assert.deepEqual(navViews, ['clients', 'home', 'plugins', 'providers', 'settings', 'usage'], '侧栏只显示一个客户端入口');
 
   const src = read(APP);
   const metaBlock = src.slice(src.indexOf('const VIEW_META'), src.indexOf('function renderChrome'));
   const metaViews = [...metaBlock.matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(metaViews, ['antigravity', 'codex', 'home', 'orca', 'plugins', 'settings', 'usage', 'weixin'], '保留原有独立视图及其路由');
-  assert.match(src, /state\.view === 'weixin' \? 'plugins' : state\.view/, '进入微信配置页时应保持插件市场导航高亮');
+  assert.deepEqual(metaViews, ['antigravity', 'codex', 'home', 'orca', 'plugins', 'providers', 'settings', 'usage'], '提供商独立路由');
   assert.match(src, /view: 'home'/, '主页应是默认打开的第一个视图');
 });
 
-test('重启 ChatGPT 是侧栏全局动作，而不是某个页面的局部动作', () => {
+test('侧栏底部只有设置和重启，状态栏保留主题快捷入口', () => {
   const html = read(HTML);
-  const appSrc = read(APP);
-  const cssSrc = read(path.join(ROOT, 'src/renderer/styles.css'));
-  assert.match(html, /id="sidebar-actions"/, '侧栏必须提供全局动作挂载点');
-  assert.match(appSrc, /renderSidebarAction\(\)/, 'app.js 必须渲染侧栏重启动作');
-  assert.match(appSrc, /api\.relaunchChatGpt\(\)/, '侧栏动作必须调用重启 API');
-  assert.match(html, /id="sidebar-update-quick"/, '左侧必须提供常驻更新快捷入口');
-  assert.match(appSrc, /function renderSidebarUpdateQuick\(\)/, 'app.js 必须渲染常驻更新快捷入口');
-  assert.match(appSrc, /startUpdateDownload\(\)/, '快捷更新入口必须支持用户确认后安装');
-  assert.match(cssSrc, /\.sidebar-update-quick-button\s*\{/, '常驻更新快捷入口必须有独立样式');
-  assert.match(appSrc, /relaunchNeeded: false/, '必须有独立的待重启状态');
-  assert.match(appSrc, /配置已修改，需要重启 ChatGPT 客户端生效/, '待重启状态必须给出明确警示');
-  assert.match(appSrc, /observeCodexWrite\(s\)/, '状态广播应统一检测 Codex 配置写入');
-  assert.doesNotMatch(appSrc, /flow-hint-alert/, '底部链路不应重复显示待重启警示');
-  assert.match(cssSrc, /\.sidebar-relaunch\.btn-danger\s*\{[\s\S]*color:\s*var\(--err\)/, '确认重启按钮常态就应为红色');
-  assert.match(cssSrc, /\.sidebar-relaunch-alert\s*\{/, '侧栏待重启状态必须有独立警示样式');
-  assert.match(cssSrc, /\.hint-relaunch\s*\{/, '设置页待重启提示必须有强调样式');
-  assert.doesNotMatch(cssSrc, /\.flow-hint-alert\s*\{/, '底部链路不应保留重复警示样式');
-  assert.doesNotMatch(read(path.join(VIEWS, 'models.js')), /relaunchChatGpt/, '模型页不应再维护局部重启动作');
-  assert.doesNotMatch(read(path.join(VIEWS, 'settings.js')), /relaunchChatGpt/, '设置页不应再维护局部重启动作');
-});
-
-test('代理/直连选择常驻左侧导航，不重复出现在设置页', () => {
-  const appSrc = read(APP);
-  const settingsSrc = read(path.join(VIEWS, 'settings.js'));
-  const cssSrc = read(path.join(ROOT, 'src/renderer/styles.css'));
-  assert.match(appSrc, /function saveNetworkMode\(nextMode\)/, 'app.js 必须负责保存网络模式');
-  assert.match(appSrc, /api\.setNetwork\(\{ proxyMode: nextMode \}\)/, '侧栏控件必须调用 setNetwork');
-  assert.match(appSrc, /class: `sidebar-network-option/, '代理选项必须渲染到侧栏动作区');
-  assert.match(appSrc, /role: 'radiogroup'/, '代理选项组必须有 radiogroup 语义');
-  assert.match(appSrc, /'aria-checked': mode === value/, '代理选项必须暴露 aria-checked 状态');
-  assert.match(appSrc, /data: \{ networkMode: value \}/, '代理选项必须带有可定位的数据属性');
-  assert.match(appSrc, /tabindex: mode === value \? '0' : '-1'/, '代理选项必须使用 roving tabindex');
-  assert.match(appSrc, /target\?\.focus\(\)/, '切换后焦点必须回到新的代理选项');
-  assert.match(appSrc, /ArrowLeft|ArrowRight/, '代理选项必须支持方向键切换');
-  assert.match(cssSrc, /\.sidebar-network\s*\{/, '侧栏代理控件必须有独立容器样式');
-  assert.match(cssSrc, /\.sidebar-network-option\.is-selected/, '侧栏代理控件必须有选中态样式');
-  assert.doesNotMatch(settingsSrc, /networkCard|networkBusy|setNetworkMode|setNetwork/, '设置页不应再维护网络代理控件');
-  assert.doesNotMatch(settingsSrc, /网络与代理|跟随系统代理/, '设置页不应再显示网络代理文案');
-});
-
-test('开机自启动开关常驻左侧底部并调用系统登录项 API', () => {
-  const appSrc = read(APP);
-  const preloadSrc = read(PRELOAD);
-  const cssSrc = read(path.join(ROOT, 'src/renderer/styles.css'));
-  assert.match(appSrc, /function renderStartupControl\(\)/, 'app.js 必须渲染开机自启动控件');
-  assert.match(appSrc, /function saveStartupPreference\(enabled, nextTarget\)/, 'app.js 必须处理开机自启动切换');
-  assert.match(appSrc, /api\.getStartup\(\)/, '启动时必须读取开机自启动状态');
-  assert.match(appSrc, /api\.setStartup\(\{ enabled, target \}\)/, '切换必须调用 setStartup 并带启动目标');
-  assert.match(
-    appSrc,
-    /nextTarget === undefined\s*\?\s*\(current\.target === 'both' \? 'both' : 'gptplus'\)\s*:\s*nextTarget === 'both' \? 'both' : 'gptplus'/,
-    '明确选择仅 gpt++ 时必须切回 gptplus，不能沿用当前 both 目标',
-  );
-  assert.match(appSrc, /class: 'sidebar-startup'/, '控件必须位于左侧底部动作区');
-  assert.match(appSrc, /role: 'switch'/, '开机自启动必须使用 switch 语义');
-  assert.match(appSrc, /data: \{ startupTarget: value \}/, '启动目标选项必须带有可定位的数据属性');
-  assert.match(appSrc, /role: 'radiogroup'/, '启动目标选项组必须有 radiogroup 语义');
-  assert.match(appSrc, /gpt\+\+ \+ ChatGPT/, '界面必须提供同时启动 ChatGPT 的选项');
-  assert.match(cssSrc, /\.sidebar-startup-options\s*\{/, '启动目标选项必须有独立样式');
-  assert.match(cssSrc, /\.sidebar-startup-toggle\s*\{[^}]*width:\s*40px;/s, '同排开关应保持紧凑的固定宽度');
-  assert.match(preloadSrc, /getStartup:.*gptplus:startup:get/, 'preload 必须暴露读取启动状态 API');
-  assert.match(preloadSrc, /setStartup:.*gptplus:startup:set/, 'preload 必须暴露设置启动状态 API');
-  assert.match(preloadSrc, /getChatGptOwnStartup:.*gptplus:startup:chatgpt:get/, 'preload 必须暴露读取 ChatGPT 自带启动状态 API');
-  assert.match(preloadSrc, /disableChatGptOwnStartup:.*gptplus:startup:chatgpt:disable/, 'preload 必须暴露关闭 ChatGPT 自带启动 API');
-  assert.match(cssSrc, /\.sidebar-startup\s*\{/, '开机自启动控件必须有独立样式');
-  assert.match(cssSrc, /\.sidebar-startup-toggle\.is-enabled/, '开机自启动必须有开启态样式');
-  assert.match(cssSrc, /\.sidebar-startup-option\.is-selected/, '启动目标必须有选中态样式');
-});
-
-test('主题三态快捷控件位于底部状态栏，不重复出现在设置页', () => {
-  const html = read(HTML);
-  const appSrc = read(APP);
-  const settingsSrc = read(path.join(VIEWS, 'settings.js'));
-  assert.match(html, /<div class="statusbar-right">[\s\S]*id="theme-control"[\s\S]*id="build-tag"/, '主题控件应放在状态栏右侧，与版本号相邻');
-  assert.match(appSrc, /function renderThemeControl\(\)/, 'app.js 应负责渲染底部主题快捷控件');
-  assert.doesNotMatch(settingsSrc, /themeCard|saveTheme|themeBusy/, '设置页不应再渲染旧的主题卡片');
+  const bottom = html.slice(html.indexOf('id="sidebar-bottom"'), html.indexOf('</aside>'));
+  assert.match(bottom, /data-view="settings"[\s\S]*data-badge="gateway"[\s\S]*data-badge="update"/);
+  assert.match(bottom, /id="sidebar-actions"/);
+  assert.doesNotMatch(html, /sidebar-update-quick|sidebar-network|sidebar-startup/);
+  assert.match(html, /id="theme-control"[\s\S]*id="build-tag"[\s\S]*id="log-toggle"/);
+  assert.match(read(APP), /重启 ChatGPT（待生效）/);
 });
 
 test('gpt++ 不在自身底部重复展示 ChatGPT 用量指标', () => {
@@ -302,7 +230,6 @@ test('视图渲染函数的签名统一为 (root, ctx, actions)', () => {
     ['usage.js', 'renderUsage'],
     ['plugins.js', 'renderPlugins'],
     ['settings.js', 'renderSettings'],
-    ['weixin.js', 'renderWeixin'],
     ['codex.js', 'renderCodex'],
     ['antigravity.js', 'renderAntigravity'],
     ['orca.js', 'renderOrca'],
@@ -336,7 +263,8 @@ test('preload 暴露的每个 API 键都在渲染层被调用过', () => {
   assert.ok(keys.length >= 17, `preload 的 API 数量异常：${keys.length}`);
   const sources = allRendererJs();
   for (const key of keys) {
-    if (key === 'moveModel') continue; // 兼容旧接口，现有界面统一走批量拖动排序。
+    // 保留兼容 API：排序走批量拖动，本地模型全局启停随提供商表单保存。
+    if (key === 'moveModel' || key === 'setModelEnabled') continue;
     const hit = sources.find((s) => new RegExp(`\\b${key}\\b`).test(s.src));
     assert.ok(hit, `window.gptplus.${key} 没有任何界面代码调用（漏接 API）`);
   }
@@ -468,17 +396,34 @@ test('禁用的主按钮悬停时不会回落成浅色底配浅色字', () => {
   // 两者叠加会让按钮在悬停时变成一块空白。主按钮必须覆盖掉这条回落。
   assert.match(css, /\.btn\[disabled\]:hover[^{]*\{[^}]*background:\s*var\(--bg-panel-2\)/s, '禁用态悬停应保留中性底色回落');
   const primaryDisabled = css.match(/\.btn-primary\[disabled\]:hover[^{]*\{([^}]*)\}/s)?.[1] || '';
-  assert.match(primaryDisabled, /background:\s*var\(--accent\)/, '主按钮禁用悬停时背景必须保持主色，避免文字消失');
+  assert.match(primaryDisabled, /background:\s*var\(--primary\)/, '主按钮禁用悬停时背景必须保持主色，避免文字消失');
 });
 
 test('页面切换只使用单一内容区的短淡入，不创建占位层或双层路由图层', () => {
   const css = read(CSS);
   const stageRule = css.match(/\.page-stage\s*\{([^}]*)\}/s)?.[1] || '';
   assert.equal(stageRule, '', '不应再保留 page-stage 双层路由样式');
-  assert.match(css, /\.content\.is-view-switching\s*\{[^}]*animation:\s*view-switch 120ms ease-out both/s);
+  assert.match(css, /\.content\.is-view-switching\s*\{[^}]*animation:\s*view-switch 120ms var\(--ease-out\) both/s);
   assert.match(read(APP), /function playViewSwitch\(\)/);
   assert.doesNotMatch(read(APP), /routeTransitionActive|ROUTE_TRANSITION_MS|renderRoutePlaceholder|playEnter/);
   assert.doesNotMatch(css, /\.page-stage|\.route-placeholder/);
+});
+
+test('渲染层动效限于 transform 和 opacity（120–160ms），并支持减少动画', () => {
+  const css = read(CSS).replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const [, value] of css.matchAll(/\btransition:\s*([^;}]+)/g)) {
+    if (value.trim() === 'none') continue;
+    for (const [, property, duration] of value.matchAll(/(?:^|,\s*)([\w-]+)\s+(\d+)ms/g)) {
+      assert.match(property, /^(transform|opacity)$/);
+      assert.ok(Number(duration) >= 120 && Number(duration) <= 160);
+    }
+    assert.match(value, /^(?:transform|opacity) /);
+  }
+  for (const [, name, ms] of css.matchAll(/\banimation:\s*([\w-]+)\s+(\d+)ms/g)) {
+    assert.ok(Number(ms) >= 120 && Number(ms) <= 160, name);
+  }
+  assert.doesNotMatch(css, /@keyframes[^\n{]*\{(?:[^{}]*\{[^}]*\})*[^{}]*(?:width|height|padding|box-shadow|background-position)\s*:/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });
 
 test('切页先立即渲染当前状态，数据加载完成后只刷新仍在当前页', () => {
@@ -538,8 +483,8 @@ test('上游网络模式使用独立的系统代理与直连语义色', () => {
   const css = read(CSS);
   assert.match(css, /--network-system:/, '缺少系统代理颜色令牌');
   assert.match(css, /--network-direct:/, '缺少直连颜色令牌');
-  assert.match(css, /\.sidebar-network-option\[data-network-mode="system"\]\.is-selected/, '系统代理选中态必须有独立样式');
-  assert.match(css, /\.sidebar-network-option\[data-network-mode="direct"\]\.is-selected/, '直连选中态必须有独立样式');
+  assert.match(css, /\.settings-network-option\[data-network-mode="system"\]\.is-selected/, '系统代理选中态必须有独立样式');
+  assert.match(css, /\.settings-network-option\[data-network-mode="direct"\]\.is-selected/, '直连选中态必须有独立样式');
 });
 
 test('样式包含窄窗口/矮窗口适配，避免 940x620 破版', () => {
@@ -557,7 +502,7 @@ test('使用量趋势使用四档 Token 热力颜色，并为零值保留独立�
   }
   assert.match(css, /\.usage-heatmap-scroll\s*\{[^}]*overflow-x:\s*auto/s, '热力图在窄窗口应可横向查看');
   assert.match(css, /\.usage-heatmap-cell\[data-tooltip\]:hover::after/, '热力格应使用页面内悬浮提示');
-  assert.match(css, /transition:\s*opacity\s+(80ms|0\.1s|var\(--dur-1\))/, '悬浮提示出现动画应低于 0.5 秒');
+  assert.match(css, /transition:\s*opacity\s+150ms/, '悬浮提示出现动画应低于 0.5 秒');
 });
 
 test('使用量表格在桌面宽度内收缩，窄窗口才启用横向滚动', () => {
@@ -610,7 +555,6 @@ test('渲染层模块可以在无 DOM 环境下 import（顶层无副作用）',
       if (rel === 'views/home.js') assert.equal(typeof mod.renderHome, 'function');
       if (rel === 'views/models.js') assert.equal(typeof mod.renderModels, 'function');
       if (rel === 'views/settings.js') assert.equal(typeof mod.renderSettings, 'function');
-      if (rel === 'views/weixin.js') assert.equal(typeof mod.renderWeixin, 'function');
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -770,7 +714,7 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
     renderCodexModelTable(modelsMod, root, ctx);
     const rowsBox = root.find('table')[0];
     const rows = root.find('tbody-row');
-    assert.equal(rows.length, 3, '测试需要至少三行模型才能验证越过相邻行');
+    assert.equal(rows.length, 4, '全部模型视图包括未分配给当前客户端的模型');
     rows.forEach((row, index) => {
       row.classList.add('tbody-row');
       row.getBoundingClientRect = () => ({ top: 100 + index * 50, left: 0, width: 600, height: 50 });
@@ -801,9 +745,9 @@ test('模型拖动松手时同步最终指针位置并立即更新 DOM 顺序', 
 
     await rowsBox.listeners.pointerup[0]({ pointerId: 7, clientY: finalY });
 
-    const expected = [before[1], before[2], before[0]];
-    const fullOrder = [expected[0], otherKey, ...expected.slice(1)];
-    assert.deepEqual(savedOrders, [fullOrder], '松手应按最终坐标提交完整顺序，且保留其他客户端模型的位置');
+    const expected = [before[1], before[2], before[0], before[3]];
+    const fullOrder = expected;
+    assert.deepEqual(savedOrders, [fullOrder], '松手应按最终坐标提交完整顺序，且包含其他客户端模型');
     assert.deepEqual(
       rowsBox.children.filter((row) => row.classList.contains('tbody-row')).map((row) => row.dataset.orderKey),
       expected,
@@ -892,7 +836,7 @@ test('模型页使用自由拖动排序并通过批量 API 保存', () => {
 test('模型拖动结束动画只清理当前传入的行集合', () => {
   const src = read(path.join(VIEWS, 'models.js'));
   const start = src.indexOf('function animateRowsToFinalPosition');
-  const end = src.indexOf('\n}\n\n// ============ 动作', start);
+  const end = src.indexOf('\n}\n', start);
   assert.ok(start >= 0 && end > start, '应能定位拖动结束动画函数');
   const fn = src.slice(start, end);
   assert.match(fn, /movedRows\.forEach/, '动画应遍历传入的 movedRows');
@@ -1020,8 +964,8 @@ test('设置页覆盖网关与探活，Codex 页承接目录与还原注入', ()
   assert.match(codex, /上下文窗口 Token/, '必须提供上下文窗口设置');
   assert.match(codex, /自动压缩阈值 Token/, '必须提供自动压缩设置');
   assert.match(codex, /codex\.configPath/, '需要展示 codex.configPath');
-  assert.match(codex, /catalogPath/, '需要展示 catalogPath');
-  assert.doesNotMatch(src, /网络与代理|setNetwork|跟随系统代理/, '设置页不应再承载网络代理切换');
+  assert.match(src, /catalogPath/, '数据位置应展示 catalogPath');
+  assert.match(src, /renderNetworkControl/, '设置页应承载网络代理切换');
 });
 
 test('日志抽屉与状态订阅在 app.js 中接线', () => {
@@ -1351,6 +1295,8 @@ function makeApi(state, calls) {
     getInject: async () => state.inject,
     setInject: async (patch) => {
       calls.push(['setInject', patch]);
+      state.inject = { ...state.inject, ...patch };
+      state.status = { ...state.status, inject: state.inject };
       return state.status;
     },
     setProviderClients: async ({ providerId, clients }) => {
@@ -1560,15 +1506,15 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     const emptyState = fixtureState({ providers: [], models: [], status: { ...fixtureState().status, providers: 0, models: 0 } });
     let ctx = makeCtx(appMod, emptyState);
     let root = new FakeNode('main');
-    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
+    providersMod.renderProvidersView(root, ctx, new FakeNode('div'));
     assert.match(root.allText(), /还没有任何提供商/, '空状态必须给出引导');
-    assert.match(root.allText(), /添加提供商/, '空状态必须有添加入口');
+    assert.match(root.allText(), /添加第一个提供商/, '空状态必须有添加入口');
 
     // --- 提供商页：卡片（API Key 必须打码） ---
     const state = fixtureState();
     ctx = makeCtx(appMod, state);
     root = new FakeNode('main');
-    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
+    providersMod.renderProvidersView(root, ctx, new FakeNode('div'));
 
     const providerText = root.allText();
     assert.match(providerText, /梦幻API/, '卡片应显示提供商名称');
@@ -1627,7 +1573,7 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     const noModels = makeCtx(appMod, fixtureState({ models: [], inject: { enabled: false, catalogPath: null, defaultModel: null } }));
     const nmRoot = new FakeNode('main');
     renderCodexModelTable(modelsMod, nmRoot, noModels);
-    assert.match(nmRoot.allText(), /当前客户端还没有分配模型/, '模型页空状态必须有引导');
+    assert.match(nmRoot.allText(), /还没有可用模型/, '模型页空状态必须有引导');
 
     // --- 设置页 ---
     const settingsCtx = makeCtx(appMod, fixtureState());
@@ -1636,16 +1582,17 @@ test('三个页面与提供商表单能在 DOM 替身上真实渲染', async () 
     const settingsText = sRoot.allText();
     assert.match(settingsText, /本地网关/, '设置页应有网关卡片');
     assert.match(settingsText, /探活/, '设置页应有探活按钮');
-    assert.doesNotMatch(settingsText, /网络与代理|跟随系统代理/, '设置页不应显示网络代理选择');
+    assert.match(settingsText, /上游网络/, '设置页承载网络代理选择');
     const { renderCodex } = await import(pathToFileURL(path.join(tmp, 'views', 'codex.js')).href);
     const codexRoot = new FakeNode('main');
-    renderCodex(codexRoot, settingsCtx, new FakeNode('div'));
+    const codexActions = new FakeNode('div');
+    renderCodex(codexRoot, settingsCtx, codexActions);
     const codexText = codexRoot.allText();
     assert.match(codexText, /C:\\Users\\ailuo\\\.codex\\config\.toml/, '应显示 codex.configPath');
-    assert.match(codexText, /model-catalog\.json/, '应显示 catalogPath');
+    assert.match(settingsText, /model-catalog\.json/, '应显示 catalogPath');
     assert.match(settingsText, /C:\\Users\\ailuo\\\.gptplus\\config\.json/, '关于页应显示 gpt++ 配置绝对路径');
     assert.match(settingsText, /C:\\Users\\ailuo\\\.gptplus\\backups/, '关于页应显示备份目录绝对路径');
-    assert.match(codexText, /还原注入/, '应有还原注入按钮');
+    assert.match(codexRoot.find('client-overview-card')[0].allText(), /还原注入/, '主控卡应有还原注入按钮');
     assert.match(codexText, /打开 Codex 目录/, '应有打开目录按钮');
     assert.equal(settingsText.includes('tok-abcdef123456'), false, '网关令牌默认也要打码');
 
@@ -1731,20 +1678,20 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     homeMod.renderHome(root, ctx, actions);
 
     const text = root.allText();
-    assert.match(text, /1 · 提供商资源池/, '首屏必须有提供商资源池节点');
-    assert.match(text, /2 · 本地转发网关/, '首屏必须有本地转发网关节点');
+    assert.match(text, /2 个提供商 · 2 个启用模型 · 系统代理/);
+    assert.match(text, /本地网关运行中/);
     assert.match(text, /Codex \/ ChatGPT/, '首屏必须有 Codex 客户端卡片');
     assert.match(text, /Antigravity CLI/, '首屏必须有 Antigravity 客户端卡片');
     assert.match(text, /Orca/, '首屏必须有 Orca 客户端卡片');
     assert.match(text, /2 个/, '提供商节点应显示真实数量');
-    assert.match(text, /运行中 :18120/, '网关节点应显示运行状态与端口');
+
     assert.match(text, /127\.0\.0\.1:18120/, '网关节点应显示本地地址');
-    assert.match(text, /已注入 2 个模型/, '客户端节点应显示已注入数量');
-    assert.match(text, /链路畅通/, '三段都通时应给出链路状态');
+    assert.match(text, /可用模型2 个/);
+    assert.match(text, /已接入本地网关/);
     assert.match(text, /1\.00K/, '今日流量应汇总当天 Token');
     assert.match(text, /成功率/, '今日流量应展示成功率');
     assert.match(text, /50%/, '今日成功率应包含失败请求');
-    assert.match(text, /梦幻API/, '提供商清单应列出真实提供商');
+    assert.equal(root.find('home-provider-list').length, 0);
     assert.equal(root.find('switch').length, 3, '三条线路各有独立开关');
     assert.equal(root.find('switch')[0].getAttribute('aria-checked'), 'true', '注入开启时开关应处于开态');
 
@@ -1755,30 +1702,9 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     await flush();
     assert.deepEqual(callsOf(ctx, 'setInject'), [['setInject', { enabled: false }]], '注入开关应调用 setInject');
 
-    // Codex 入口：主按钮默认打开配置文件夹，二级菜单可选打开方式
-    const split = actions.find('codex-split')[0];
-    assert.ok(split, '右上角应有 Codex 配置分体按钮');
-    click(split.find('codex-split-main')[0]);
+    click(buttonsWithText(root, '管理提供商')[0]);
     await flush();
-    assert.equal(callsOf(ctx, 'openCodexFolder').length, 1, '主按钮应默认打开配置文件夹');
-    const caret = split.find('codex-split-caret')[0];
-    click(caret);
-    assert.ok(split.classList.contains('is-open'), '点小箭头应展开二级菜单');
-    const codexItems = split.find('codex-split-item');
-    assert.deepEqual(codexItems.map((item) => item.textContent), ['打开配置文件夹', '打开配置文件', '打开 AGENTS.md']);
-    click(codexItems[0]);
-    await flush();
-    assert.equal(callsOf(ctx, 'openCodexFolder').length, 2, '「打开配置文件夹」条目应调用 openCodexFolder');
-    click(caret);
-    click(codexItems[1]);
-    await flush();
-    assert.equal(callsOf(ctx, 'openCodexConfig').length, 1, '「打开配置文件」条目应调用 openCodexConfig');
-    assert.ok(!split.classList.contains('is-open'), '选择打开配置文件后二级菜单应收起');
-    click(caret);
-    click(codexItems[2]);
-    await flush();
-    assert.equal(callsOf(ctx, 'openCodexAgents').length, 1, '「打开 AGENTS.md」条目应调用 openCodexAgents');
-    assert.ok(!split.classList.contains('is-open'), '选择打开 AGENTS.md 后二级菜单应收起');
+    assert.deepEqual(callsOf(ctx, 'navigate').at(-1), ['navigate', 'providers']);
 
     // 网关未运行时打开注入应被拦下，并引导到设置页
     const blockedState = fixtureState({
@@ -1793,7 +1719,7 @@ test('主页：三段接线、今日流量与注入开关都来自真实状态',
     const blocked = makeCtx(appMod, blockedState);
     const blockedRoot = new FakeNode('main');
     homeMod.renderHome(blockedRoot, blocked, new FakeNode('div'));
-    assert.match(blockedRoot.allText(), /等待接通/, '未全通时应显示等待接通');
+    assert.match(blockedRoot.allText(), /本地网关未运行/, '未全通时应显示等待接通');
     click(blockedRoot.find('switch')[0]);
     await flush();
     assert.equal(callsOf(blocked, 'setInject').length, 0, '网关未运行时不得注入');
@@ -1868,8 +1794,9 @@ test('首页一键诊断先运行本地检查，用户单独点击才测试上�
     });
     ctx.api.probeDiagnosticModel = async (slug) => { calls.push(slug); return { ok: true, latencyMs: 70 }; };
     const root = new FakeNode('main');
-    homeMod.renderHome(root, ctx, new FakeNode('div'));
-    click(buttonsWithText(root, '一键诊断')[0]);
+    const actions = new FakeNode('div');
+    homeMod.renderHome(root, ctx, actions);
+    click(buttonsWithText(actions, '一键诊断')[0]);
     await flush();
     const modal = ctx._calls.find(([name]) => name === 'openModal')[1];
     assert.match(modal.allText(), /本地探活通过/);
@@ -2010,8 +1937,7 @@ test('主页最近请求悬停状态码显示中文结果与可能原因', async
   }
 });
 
-test('主页对等共享入口打开配置弹窗，两个开关分别保存', async () => {
-  assert.match(read(APP), /home:[\s\S]*?needs: \[[^\]]*'peer'/, '主页加载依赖中必须包含对等共享快照');
+test('设置页对等共享入口打开配置弹窗，两个开关分别保存', async () => {
   const tmp = copyRendererToTemp();
   try {
     const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
@@ -2054,13 +1980,14 @@ test('主页对等共享入口打开配置弹窗，两个开关分别保存', as
 
     const root = new FakeNode('main');
     homeMod.renderHome(root, ctx, new FakeNode('div'));
-    assert.match(root.allText(), /对等共享/, '主页首屏应有明显的对等共享入口');
-    assert.match(root.allText(), /共享未开启/, '主页应显示共享开关状态');
-    assert.match(root.allText(), /自动同步未开启/, '主页应显示远端同步状态');
+    assert.equal(buttonsWithText(root, '配置对等共享').length, 0);
+    settingsMod.renderSettings(root, ctx, new FakeNode('div'));
+    assert.match(root.allText(), /共享未开启/);
+    assert.match(root.allText(), /自动同步未开启/);
     click(buttonsWithText(root, '配置对等共享')[0]);
 
     let modal = callsOf(ctx, 'openModal')[0]?.[1];
-    assert.ok(modal, '主页入口应打开配置弹窗');
+    assert.ok(modal, '设置入口应打开配置弹窗');
     assert.match(modal.className, /peer-settings-modal/);
     assert.match(modal.allText(), /Tailscale ACL/, '弹窗应保留网络与访问控制说明');
     assert.equal(modal.find('switch').length, 2, '弹窗应分别提供本机共享和远端自动同步开关');
@@ -2246,7 +2173,7 @@ function type(node, value) {
 
 test('客户端下拉框与页面标题同在左侧，操作按钮独立在右侧', () => {
   const header = read(HTML).match(/<header class="topbar">([\s\S]*?)<\/header>/)[1];
-  assert.match(header, /<div class="topbar-text">\s*<h1 id="view-title">[^<]*<\/h1>\s*<p id="view-sub">[^<]*<\/p>\s*<div id="client-picker"[^>]*\bhidden><\/div>\s*<\/div>\s*<div class="topbar-actions" id="view-actions">/);
+  assert.match(header, /<div class="topbar-text">\s*<h1 id="view-title">[^<]*<\/h1>\s*<p id="view-sub">[^<]*<\/p>\s*<\/div>\s*<div id="client-picker"[^>]*\bhidden><\/div>\s*<div class="topbar-actions" id="view-actions">/);
 });
 
 test('带图标的选择器展示当前项和各选项，键盘可以切换', async () => {
@@ -2284,15 +2211,15 @@ test('带图标的选择器展示当前项和各选项，键盘可以切换', as
   }
 });
 
-test('三个客户端先展示连接总览，再显示本机设置及专属功能', async () => {
+test('三个客户端先展示连接总览，再显示本机设置与分区管理', async () => {
   const tmp = copyRendererToTemp();
   try {
     const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
     installFakeDom();
-    for (const [view, render, label, feature] of [
-      ['codex', 'renderCodex', 'Codex 网关通道', 'MCP 服务器'],
-      ['antigravity', 'renderAntigravity', 'Antigravity 网关通道', '工作区与规则'],
-      ['orca', 'renderOrca', 'Orca 网关通道', '工作树与会话'],
+    for (const [view, render, label, primaryActions] of [
+      ['codex', 'renderCodex', 'Codex 网关通道', ['重启 ChatGPT', '还原注入']],
+      ['antigravity', 'renderAntigravity', 'Antigravity 网关通道', ['选目录启动 agy']],
+      ['orca', 'renderOrca', 'Orca 网关通道', ['唤起 Orca', '以网关模式重启 Orca']],
     ]) {
       const module = await import(pathToFileURL(path.join(tmp, 'views', `${view}.js`)).href);
       const ctx = makeCtx(app, fixtureState({ view }));
@@ -2300,11 +2227,13 @@ test('三个客户端先展示连接总览，再显示本机设置及专属功�
       const actions = new FakeNode('div');
       module[render](root, ctx, actions);
       const headings = root.children.map((panel) => panel.findTag('h2')[0]?.textContent);
-      assert.deepEqual(headings.slice(0, 2), ['连接总览', '本机设置'], view);
-      assert.deepEqual(headings.slice(2, 4), ['提供商管理', '模型管理'], view);
-      assert.ok(headings.slice(2).includes(feature), view);
+      assert.deepEqual(headings, [label.split(' ')[0], '专属模型', '本机参数与目录'], view);
+      assert.equal(root.find('pcard').length, 0, '客户端不再嵌入提供商卡片');
       assert.equal(byAttr(root.children[0], 'aria-label', label).length, 1, view);
-      assert.equal(actions.children[0].textContent, '刷新', view);
+      assert.deepEqual(actions.children.map((node) => node.textContent), ['刷新'], view);
+      for (const text of primaryActions) {
+        assert.equal(buttonsWithText(root.children[0], text).length, 1, view);
+      }
     }
   } finally {
     delete globalThis.document;
@@ -2325,15 +2254,15 @@ test('新客户端未安装时显示原因并禁用启动；按来源筛选只�
       { at: Date.now(), final: true, status: 200, model: 'from-orca', client: 'orca', tokens: { total_tokens: 27 } },
     ] }));
     ctx.state.agyRuntime = { installed: false, error: '未找到 agy.exe' };
-    ctx.state.orcaData = { runtime: { installed: false, error: '未找到 Orca CLI' } };
+    ctx.state.orcaRuntime = { installed: false, error: '未找到 Orca CLI' };
     const root = new FakeNode('main');
     const actions = new FakeNode('div');
     agy.renderAntigravity(root, ctx, actions);
     assert.match(root.allText(), /未找到 agy.exe/);
-    assert.equal(buttonsWithText(actions, '选目录启动 agy')[0].disabled, true);
+    assert.equal(buttonsWithText(root.find('client-overview-card')[0], '选目录启动 agy')[0].disabled, true);
     orca.renderOrca(root, ctx, actions);
     assert.match(root.allText(), /未找到 Orca CLI/);
-    assert.equal(buttonsWithText(actions, '唤起 Orca')[0].disabled, true);
+    assert.equal(buttonsWithText(root.find('client-overview-card')[0], '唤起 Orca')[0].disabled, true);
     ctx.renderCurrent = () => usage.renderUsage(root, ctx, actions);
     ctx.renderCurrent();
     const picker = byAttr(root, 'aria-label', '客户端来源').find((node) => node.tagName === 'SELECT');
@@ -2412,7 +2341,10 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       return { providers: state.providers, counts: { overwritten: 1, added: 1, skipped: 0 } };
     };
     const root = new FakeNode('main');
-    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
+    const actions = new FakeNode('div');
+    providersMod.installProviderDropGuard(ctx);
+    providersMod.renderProvidersView(root, ctx, actions);
+    assert.equal(root.find('provider-transfer-zone').length, 0);
     let prevented = 0;
     const event = (files = []) => ({ dataTransfer: { types: ['Files'], files },
       preventDefault() { prevented += 1; }, stopPropagation() {} });
@@ -2435,20 +2367,15 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
     globalHandlers.get('drop')(event());
     assert.equal(dropOverlay.hidden, true, '无文件放下或取消时必须清除接收态');
 
-    for (const mode of ['pick', 'area-drop', 'dialog-drop', 'window-drop']) {
-      if (mode === 'area-drop') {
-        globalHandlers.get('dragenter')(event());
-        root.find('provider-transfer-zone')[0].listeners.drop[0](event([file()]));
-        assert.equal(dropOverlay.hidden, true, '主页拖放区放下文件后必须清除窗口接收态');
-      }
-      else if (mode === 'window-drop') {
+    for (const mode of ['pick', 'dialog-drop', 'window-drop']) {
+      if (mode === 'window-drop') {
         globalHandlers.get('dragenter')(event());
         assert.equal(dropOverlay.hidden, false);
         globalHandlers.get('drop')(event([file()]));
         assert.equal(dropOverlay.hidden, true, '放下文件后必须清除接收态');
       }
       else {
-        click(buttonsWithText(root, '导入配置')[0]);
+        click(buttonsWithText(actions, '导入配置')[0]);
         if (mode === 'pick') click(buttonsWithText(modal, '选择文件')[0]);
         else {
           const zone = modal.find('provider-import-dropzone')[0];
@@ -2462,7 +2389,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
         }
       }
       await flush();
-      assert.equal(writes, mode === 'pick' ? 0 : mode === 'area-drop' ? 1 : mode === 'dialog-drop' ? 2 : 3);
+      assert.equal(writes, mode === 'pick' ? 0 : mode === 'dialog-drop' ? 1 : 2);
       assert.match(modal.allText(), /GPT-6.1 Sol/);
       assert.doesNotMatch(modal.allText(), /解密密码|导出时设置的密码/);
       assert.equal(byAttr(modal, 'type', 'password').length, 0, '配置导入不得要求文件密码');
@@ -2479,8 +2406,8 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       await flush();
       assert.equal(writes, beforeWrites + 1);
     }
-    assert.equal(inspections, 4);
-    assert.equal(preparations, 4);
+    assert.equal(inspections, 3);
+    assert.equal(preparations, 3);
 
     let reads = 0;
     const cases = [
@@ -2489,14 +2416,14 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       [{ name: 'huge.gptplus-providers', size: 2 * 1024 * 1024 + 1 }, /大小限制/],
     ];
     for (const [invalid, message] of cases) {
-      click(buttonsWithText(root, '导入配置')[0]);
+      click(buttonsWithText(actions, '导入配置')[0]);
       modal.find('provider-import-dropzone')[0].listeners.drop[0](event([{ ...invalid,
         arrayBuffer: async () => { reads += 1; return new ArrayBuffer(1); } }]));
       await flush();
       assert.match(modal.allText(), message);
     }
     assert.equal(reads, 0, '非法类型、空文件和超大文件必须在读取前拒绝');
-    click(buttonsWithText(root, '导入配置')[0]);
+    click(buttonsWithText(actions, '导入配置')[0]);
     modal.find('provider-import-dropzone')[0].listeners.drop[0](event([file(), file()]));
     await flush();
     assert.match(modal.allText(), /一次只能导入一个/);
@@ -2505,7 +2432,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
     }]));
     await flush();
     assert.match(modal.allText(), /配置文件不是有效的 JSON 格式/);
-    assert.equal(writes, 4);
+    assert.equal(writes, 3);
     ctx.closeModal();
 
     let exported = null;
@@ -2515,7 +2442,7 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
       transfer.encryptProviderConfigPortable(transfer.createExportPayload(state, input.providerIds));
       return { count: input.providerIds?.length || state.providers.length };
     };
-    click(buttonsWithText(root, '导出全部')[0]);
+    click(buttonsWithText(actions, '导出配置')[0]);
     assert.equal(byAttr(modal, 'type', 'password').length, 0, '导出弹窗不得出现密码输入框');
     const range = modal.find('provider-transfer-list')[0].findTag('input')[1];
     range.checked = false;
@@ -2527,6 +2454,79 @@ test('提供商配置：便携加密文件点击和拖拽共用预览，覆盖�
     ctx.copyText = async (value) => { copied = value; };
     click(byAttr(root, 'title', '复制 API Key')[0]);
     assert.equal(copied, state.providers[0].apiKey, '用户主动复制 API Key 的现有功能必须保留');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function clickNav(container, view) {
+  const button = new FakeNode('button');
+  button.dataset.view = view;
+  for (const fn of container.listeners.click || []) fn({ target: { closest: () => button } });
+}
+
+test('客户端入口记忆最后打开的子页，键盘切换更新记忆', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    installFakeDom();
+    const nodes = new Map([...read(HTML).matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new FakeNode('div')]));
+    document.getElementById = (id) => nodes.get(id) || null;
+    let saved = 'orca';
+    window.localStorage = { getItem: () => saved, setItem: (_key, value) => { saved = value; } };
+    window.gptplus = makeApi(fixtureState(), []);
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    await flush();
+    clickNav(nodes.get('nav'), 'clients');
+    await flush();
+    assert.equal(app.state.view, 'orca');
+    const tabs = nodes.get('client-picker');
+    const orca = tabs.findTag('button').find((tab) => tab.dataset.clientTab === 'orca');
+    orca.listeners.keydown[0]({ key: 'Home', preventDefault() {} });
+    await flush();
+    assert.equal(app.state.view, 'codex');
+    assert.equal(saved, 'codex');
+    clickNav(nodes.get('nav'), 'providers');
+    await flush();
+    assert.equal(app.state.view, 'providers');
+    clickNav(nodes.get('nav'), 'clients');
+    await flush();
+    assert.equal(app.state.view, 'codex');
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('设置页切换上游网络并保留主题入口，侧栏不渲染这些控制', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    installFakeDom();
+    const nodes = new Map([...read(HTML).matchAll(/\bid="([^"]+)"/g)].map((m) => [m[1], new FakeNode('div')]));
+    document.getElementById = (id) => nodes.get(id) || null;
+    const calls = [];
+    window.gptplus = makeApi(fixtureState(), calls);
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    await flush();
+    assert.equal(nodes.get('sidebar-actions').find('settings-network-option').length, 0);
+    clickNav(nodes.get('sidebar-bottom'), 'settings');
+    await flush();
+    const view = nodes.get('view');
+    const option = (mode) => view.find('settings-network-option').find((n) => n.dataset.networkMode === mode);
+    assert.equal(option('system').getAttribute('aria-checked'), 'true');
+    click(option('direct'));
+    await flush();
+    assert.equal(option('direct').getAttribute('aria-checked'), 'true');
+    assert.equal(app.state.network.proxyMode, 'direct');
+    assert.deepEqual(calls.find((call) => call[0] === 'setNetwork'), ['setNetwork', { proxyMode: 'direct' }]);
+    click(buttonsWithText(view, '浅色')[0]);
+    await flush();
+    assert.equal(app.state.theme, 'light');
+    assert.equal(nodes.get('theme-control').findTag('button').length, 3);
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -2556,10 +2556,12 @@ test('开机自启动目标支持双向切换，关闭再开启时保留所选�
     const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
     await flush();
     assert.equal(document.documentElement.dataset.ready, '1', '真实启动流程必须完成');
-    const sidebar = nodes.get('sidebar-actions');
-    const option = (target) => sidebar.find('sidebar-startup-option')
+    clickNav(nodes.get('sidebar-bottom'), 'settings');
+    await flush();
+    const settings = nodes.get('view');
+    const option = (target) => settings.find('settings-startup-option')
       .find((node) => node.dataset.startupTarget === target);
-    const toggle = () => sidebar.find('sidebar-startup-toggle')[0];
+    const toggle = () => settings.find('settings-startup-toggle')[0];
 
     for (const target of ['both', 'gptplus', 'both']) {
       assert.equal(option(target).disabled, false, '目标选项必须可以点击');
@@ -2620,12 +2622,14 @@ test('开机自启动冲突：ChatGPT 自带启动开启时弹窗让用户二选
     const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
     await flush();
     const modalRoot = nodes.get('modal-root');
-    const sidebar = nodes.get('sidebar-actions');
+    clickNav(nodes.get('sidebar-bottom'), 'settings');
+    await flush();
+    const settings = nodes.get('view');
     const openChoices = () => modalRoot.find('modal-backdrop')
       .filter((node) => !node.classList.contains('is-closing'))
       .flatMap((node) => node.find('startup-conflict-choice'));
     const choice = (name) => openChoices().find((node) => node.dataset.startupConflictChoice === name);
-    const option = (target) => sidebar.find('sidebar-startup-option')
+    const option = (target) => settings.find('settings-startup-option')
       .find((node) => node.dataset.startupTarget === target);
 
     assert.equal(openChoices().length, 2, '启动时已有冲突必须弹出二选一提示');
@@ -2700,7 +2704,7 @@ test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', 
 
     await simulateWrite();
     assert.equal(isDanger(), true, '有未生效配置时按钮必须是红色');
-    assert.match(buttonText(), /配置待生效/);
+    assert.match(buttonText(), /待生效/);
 
     click(button());
     await flush();
@@ -2725,7 +2729,7 @@ test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', 
     await flush();
     assert.equal(appMod.state.relaunchNeeded, false);
     assert.equal(isDanger(), false);
-    assert.match(buttonText(), /重启 ChatGPT 客户端/, '成功后恢复为普通重启入口');
+    assert.match(buttonText(), /^重启 ChatGPT$/, '成功后恢复为普通重启入口');
 
     // 失败路径：红色警示必须回来，用户才知道配置仍未生效。
     await simulateWrite();
@@ -2764,7 +2768,7 @@ test('模型测试结果：按模型把失败置顶，独立显示项目与原�
       { modelId: first.id, capability: 'stream', ok: false, error: '请求超时（10 秒）', latencyMs: 10000 },
     ] });
     const root = new FakeNode('main');
-    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
+    providersMod.renderProvidersView(root, ctx, new FakeNode('div'));
     click(buttonsWithText(root, '测试连接')[0]);
     const modal = callsOf(ctx, 'openModal')[0][1];
     click(buttonsWithText(modal, '开始测试')[0]);
@@ -2800,7 +2804,7 @@ test('提供商页：测试连接 / 删除 / 保存 / 从 /models 拉取都能�
     const state = fixtureState();
     const ctx = makeCtx(appMod, state);
     const root = new FakeNode('main');
-    root.replaceChildren(providersMod.renderProviders(ctx, 'codex'));
+    providersMod.renderProvidersView(root, ctx, new FakeNode('div'));
     click(buttonsWithText(root, '测试连接')[0]);
     const testModal = ctx._calls.find((call) => call[0] === 'openModal')?.[1];
     assert.ok(testModal, '已有模型时应先打开模型选择与测试结果弹窗');
@@ -2926,9 +2930,10 @@ test('Codex 客户端：网关没运行时注入开关被拦下，并给出指�
     const root = new FakeNode('main');
     codexMod.renderCodex(root, ctx, new FakeNode('div'));
     const switches = byAttr(root, 'aria-label', 'Codex 网关通道');
-    const modelSwitches = root.find('model-switch');
     assert.equal(switches.length, 1, '链路末端应只有一个注入开关');
-    assert.equal(modelSwitches.length, 3, '模型表中每个模型应有一个状态开关');
+    const modelRows = root.find('tbody-row');
+    assert.equal(modelRows.length, 3);
+    for (const row of modelRows) assert.equal(byAttr(row, 'role', 'switch').length, 1, '模型行仅保留当前客户端的开关');
     click(switches[0]);
     await flush();
     assert.equal(callsOf(ctx, 'setInject').length, 0, '网关没运行时不应真的去注入');
@@ -2976,7 +2981,7 @@ test('Codex 客户端：网关没运行时注入开关被拦下，并给出指�
     // 设为默认
     click(buttonsWithText(okRoot.find('client-models-card')[0], '设为默认')[0]);
     await flush();
-    assert.deepEqual(callsOf(ok, 'setClientDefaultModel').at(-1), ['setClientDefaultModel', { client: 'codex', model: 'p_demo0001__claude-x' }]);
+    assert.deepEqual(callsOf(ok, 'setInject').at(-1), ['setInject', { defaultModel: 'p_demo0002__qwen3' }]);
 
   } finally {
     delete globalThis.document;
@@ -3111,14 +3116,15 @@ test('设置页：端口校验 / 网关开关 / 探活 / 还原注入都能走�
     renderCodex(limitsRoot, ctx, new FakeNode('div'));
     type(byAttr(limitsRoot, 'aria-label', '上下文窗口 Token')[0], '272000');
     type(byAttr(limitsRoot, 'aria-label', '自动压缩阈值 Token')[0], '244800');
-    click(buttonsWithText(limitsRoot, '保存上下文设置')[0]);
+    click(buttonsWithText(limitsRoot, '保存设置')[0]);
     await flush();
     assert.deepEqual(callsOf(ctx, 'setModelLimits')[0], ['setModelLimits', { contextWindow: 272000, autoCompactTokenLimit: 244800 }]);
 
     const invalidLimitsRoot = new FakeNode('main');
-    renderCodex(invalidLimitsRoot, ctx, new FakeNode('div'));
+    const invalidActions = new FakeNode('div');
+    renderCodex(invalidLimitsRoot, ctx, invalidActions);
     type(byAttr(invalidLimitsRoot, 'aria-label', '上下文窗口 Token')[0], '1000');
-    click(buttonsWithText(invalidLimitsRoot, '保存上下文设置')[0]);
+    click(buttonsWithText(invalidLimitsRoot, '保存设置')[0]);
     await flush();
     assert.equal(callsOf(ctx, 'setModelLimits').length, 1, '非法上下文窗口不应提交');
 
@@ -3128,16 +3134,15 @@ test('设置页：端口校验 / 网关开关 / 探活 / 还原注入都能走�
     assert.equal(callsOf(ctx, 'probeGateway').length, 1, '探活应调用 probeGateway');
 
     // 还原注入（两步确认）
-    click(buttonsWithText(invalidLimitsRoot, '还原注入')[0]);
-    const confirmRoot = new FakeNode('main');
-    renderCodex(confirmRoot, ctx, new FakeNode('div'));
-    assert.match(confirmRoot.allText(), /官方模型立刻恢复/, '还原注入需要二次确认');
+    click(buttonsWithText(invalidLimitsRoot.find('client-overview-card')[0], '还原注入')[0]);
+    const confirmRoot = callsOf(ctx, 'openModal').at(-1)[1];
+    assert.match(confirmRoot.allText(), /恢复官方模型/);
     click(buttonsWithText(confirmRoot, '确认还原')[0]);
     await flush();
     assert.deepEqual(callsOf(ctx, 'setInject'), [['setInject', { enabled: false }]], '确认后应调用 setInject(false)');
 
     // 打开目录
-    click(buttonsWithText(confirmRoot, '打开 Codex 目录')[0]);
+    click(buttonsWithText(invalidLimitsRoot, '打开 Codex 目录')[0]);
     await flush();
     assert.equal(callsOf(ctx, 'openCodexFolder').length, 1, '应调用 openCodexFolder');
   } finally {
@@ -3703,7 +3708,7 @@ test('模型页：默认模型标注只跟着真正写进配置的 slug', async 
     const root = new FakeNode('main');
     renderCodexModelTable(modelsMod, root, ctx);
     assert.equal(
-      findNodes(root, (n) => n.textContent === '当前默认').length,
+      root.find('model-default-badge').length,
       0,
       '没有真正设置默认模型时不能给任何行打「当前默认」',
     );
@@ -3712,11 +3717,13 @@ test('模型页：默认模型标注只跟着真正写进配置的 slug', async 
     const withDefault = makeCtx(appMod, fixtureState());
     const root2 = new FakeNode('main');
     renderCodexModelTable(modelsMod, root2, withDefault);
+    assert.deepEqual(root2.find('model-default-badge').map((badge) => badge.textContent), ['当前默认']);
+    const makeDefault = buttonsWithText(root2, '设为默认')[0];
+    assert.ok(hasClass(makeDefault, 'btn-ghost') && hasClass(makeDefault, 'btn-xs'));
     const offRow = findNodes(root2, (n) => hasClass(n, 'tbody-row') && hasClass(n, 'is-off'));
     assert.ok(offRow.length, '应存在停用模型行');
     const btn = findNodes(offRow[0], (n) => n.tagName === 'BUTTON' && n.textContent.includes('设为默认'))[0];
-    assert.ok(btn, '停用模型行应有设为默认按钮（禁用态）');
-    assert.equal(btn.disabled, true, '停用模型不能设为默认，按钮必须禁用而不是静默改值');
+    assert.equal(btn, undefined, '停用模型不能设为默认');
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -3734,7 +3741,7 @@ test('插件市场：展示三个内置插件并支持配置、启停与卸载�
     const state = fixtureState({
       view: 'plugins',
       plugins: [
-        { id: 'weixin', name: '微信连接', version: '1.0.0', category: '连接', icon: 'wechat', description: '微信描述', detail: '微信详情', builtIn: true, configurable: true, installed: true, enabled: true, active: true, config: {} },
+        { id: 'custom-imagegen', name: '自定义生图', version: '1.0.0', category: '创作', icon: 'image', description: '生图描述', detail: '生图详情', builtIn: true, configurable: true, installed: false, enabled: false, active: false, config: {} },
         { id: 'usage-statusline', name: 'ChatGPT 用量信息栏', version: '1.0.0', category: '效率', icon: 'activity', description: '用量描述', detail: '用量详情', builtIn: true, configurable: true, installed: true, enabled: true, active: true, config: { metrics: { speed: true, cache: true, context: true } } },
         { id: 'voice-input', name: '语音输入', version: '1.0.0', category: '效率', icon: 'mic', description: '语音描述', detail: '语音详情', builtIn: true, configurable: true, installed: true, enabled: true, active: true, config: { engine: 'system', providerId: '', model: 'whisper-1', language: '', spaceHoldMs: 1000 } },
       ],
@@ -3772,7 +3779,7 @@ test('插件市场：展示三个内置插件并支持配置、启停与卸载�
 
     const root = new FakeNode('main');
     pluginsMod.renderPlugins(root, ctx, new FakeNode('div'));
-    assert.match(root.allText(), /微信连接/);
+    assert.match(root.allText(), /自定义生图/);
     assert.match(root.allText(), /ChatGPT 用量信息栏/);
     assert.match(root.allText(), /语音输入/);
     assert.match(root.allText(), /已启用/);
@@ -3780,9 +3787,7 @@ test('插件市场：展示三个内置插件并支持配置、启停与卸载�
     assert.match(root.allText(), /卸载/);
 
     const configButtons = root.findTag('button').filter((node) => node.textContent.includes('配置'));
-    assert.equal(configButtons.length, 3, '三个可配置插件都应有配置入口');
-    configButtons[0].listeners.click[0]();
-    assert.ok(calls.some((entry) => entry[0] === 'navigate' && entry[1] === 'weixin'), '微信插件的配置入口应进入微信连接配置页');
+    assert.equal(configButtons.length, 2, '已安装的两个插件应有配置入口');
     const usageConfig = configButtons.at(-2);
     assert.ok(usageConfig, '用量插件应有配置入口');
     usageConfig.listeners.click[0]();
@@ -3876,18 +3881,15 @@ test('插件市场：展示三个内置插件并支持配置、启停与卸载�
     assert.ok(uninstall, '已安装插件应有卸载入口');
     await uninstall.listeners.click[0]();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(calls.some((entry) => entry[0] === 'uninstallPlugin' && entry[1] === 'weixin'));
+    assert.ok(calls.some((entry) => entry[0] === 'uninstallPlugin' && entry[1] === 'usage-statusline'));
 
-    state.plugins = state.plugins.map((plugin) => plugin.id === 'weixin'
-      ? { ...plugin, installed: false, enabled: false, active: false }
-      : plugin);
     const root2 = new FakeNode('main');
     pluginsMod.renderPlugins(root2, ctx, new FakeNode('div'));
     const install = root2.findTag('button').find((node) => node.textContent.includes('安装'));
     assert.ok(install, '未安装插件应有安装入口');
     await install.listeners.click[0]();
     await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(calls.some((entry) => entry[0] === 'installPlugin' && entry[1] === 'weixin'));
+    assert.ok(calls.some((entry) => entry[0] === 'installPlugin' && entry[1] === 'custom-imagegen'));
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -3895,252 +3897,6 @@ test('插件市场：展示三个内置插件并支持配置、启停与卸载�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
-
-test('微信连接页：状态、连接设置与扫码入口渲染完整', async () => {
-  const tmp = copyRendererToTemp();
-  try {
-    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
-    const weixinMod = await import(pathToFileURL(path.join(tmp, 'views', 'weixin.js')).href);
-    installFakeDom();
-    const state = fixtureState({
-      view: 'weixin',
-      weixin: {
-        enabled: false,
-        baseUrl: 'https://ilinkai.weixin.qq.com',
-        token: 'secret-token',
-        accountId: 'bot@im.bot',
-        allowFrom: 'owner@im.wechat',
-        routeTag: '',
-        workDir: 'C:\work',
-        model: '',
-        sandbox: 'read-only',
-        codexPath: '',
-        status: {
-          state: 'stopped', message: '微信连接未启动。', accountId: 'bot@im.bot',
-          lastPeerId: '', lastMessageAtMs: 0, processedMessages: 0, hasToken: true,
-        },
-      },
-    });
-    const calls = [];
-    const ctx = makeCtx(appMod, state, calls);
-    ctx.api.getWeixinStatus = async () => state.weixin.status;
-    const root = new FakeNode('main');
-    const actions = new FakeNode('div');
-    weixinMod.renderWeixin(root, ctx, actions);
-    const text = root.allText();
-    assert.match(text, /个人微信连接/, '页面应有个人微信连接状态卡');
-    assert.match(text, /连接设置/, '页面应有连接设置卡');
-    assert.match(text, /每个微信联系人会映射到独立的 Codex 会话/, '必须说明联系人独立会话');
-    assert.match(text, /iLink API 地址/, '账号区应有 iLink API 地址');
-    assert.match(text, /允许的微信用户 ID/, '账号区应有联系人白名单');
-    assert.match(text, /SKRouteTag/, '账号区应有路由标签');
-    assert.match(text, /重新登录/, '已有 token 时按钮应为重新登录');
-    assert.match(text, /已处理消息/, '状态卡应有已处理消息统计');
-    assert.match(text, /最近联系人/, '状态卡应有最近联系人统计');
-    assert.match(text, /发送「帮助」查看指令/, '页面应提示微信指令入口');
-    assert.match(text, /发送「新对话」清空/, '页面应提示新对话指令');
-    assert.match(text, /图片可直接发给 Codex/, '页面应提示图片输入');
-    assert.match(text, /图片会自动回传/, '页面应提示图片回传');
-    assert.match(actions.allText(), /返回插件市场/, '顶部应有返回插件市场入口');
-    assert.match(actions.allText(), /刷新状态/, '顶部应有状态刷新入口');
-    const backButton = actions.findTag('button').find((node) => node.textContent.includes('返回插件市场'));
-    assert.ok(backButton, '返回插件市场应是可操作按钮');
-    backButton.listeners.click[0]();
-    assert.ok(calls.some((entry) => entry[0] === 'navigate' && entry[1] === 'plugins'), '返回按钮应导航回插件市场');
-    const passwordInput = root.findTag('input').find((n) => n.attributes.type === 'password');
-    assert.ok(passwordInput, '登录凭据默认应为密码框');
-    assert.equal(passwordInput.value, 'secret-token', '凭据应可编辑');
-    assert.equal(text.includes('secret-token'), false, '凭据明文不能出现在页面文本里');
-  } finally {
-    delete globalThis.document;
-    delete globalThis.window;
-    delete globalThis.navigator;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('微信连接页：点重新登录会打开二维码弹窗并可关闭', async () => {
-  const tmp = copyRendererToTemp();
-  try {
-    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
-    const weixinMod = await import(pathToFileURL(path.join(tmp, 'views', 'weixin.js')).href);
-    installFakeDom();
-    const state = fixtureState({
-      view: 'weixin',
-      weixin: {
-        enabled: false,
-        baseUrl: 'https://ilinkai.weixin.qq.com',
-        token: 'secret-token',
-        accountId: 'bot@im.bot',
-        allowFrom: '',
-        routeTag: '',
-        workDir: 'C:\work',
-        model: '',
-        sandbox: 'read-only',
-        codexPath: '',
-        status: {
-          state: 'stopped', message: '微信连接未启动。', accountId: 'bot@im.bot',
-          lastPeerId: '', lastMessageAtMs: 0, processedMessages: 0, hasToken: true,
-        },
-      },
-    });
-    const ctx = makeCtx(appMod, state);
-    ctx.api.startWeixinQr = async (patch) => {
-      ctx._calls.push(['startWeixinQr', patch]);
-      return {
-        qrStatus: 'wait',
-        qrContent: 'https://example.test/login',
-        qrImage: 'data:image/png;base64,AAA',
-        accountId: '',
-        linkedUserId: '',
-        hasToken: false,
-      };
-    };
-    ctx.api.getWeixinQrStatus = async () => ({ qrStatus: 'wait' });
-    const root = new FakeNode('main');
-    weixinMod.renderWeixin(root, ctx, new FakeNode('div'));
-    const loginButton = root.findTag('button').find((n) => n.textContent.includes('重新登录'));
-    assert.ok(loginButton, '状态卡应有重新登录按钮');
-    for (const handler of loginButton.listeners.click || []) await handler({ target: loginButton });
-    const startCall = ctx._calls.find((c) => c[0] === 'startWeixinQr');
-    assert.ok(startCall, '点击重新登录应请求二维码');
-    const modalCall = ctx._calls.find((c) => c[0] === 'openModal');
-    assert.ok(modalCall, '拿到二维码后应打开弹窗');
-    const modal = modalCall[1];
-    assert.match(modal.allText(), /微信扫码登录/, '弹窗标题');
-    assert.match(modal.allText(), /等待扫码/, '弹窗状态');
-    const img = modal.findTag('img')[0];
-    assert.equal(img.getAttribute('src'), 'data:image/png;base64,AAA');
-  } finally {
-    delete globalThis.document;
-    delete globalThis.window;
-    delete globalThis.navigator;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('微信连接页：启动/停止会调用主进程并刷新状态卡', async () => {
-  const tmp = copyRendererToTemp();
-  try {
-    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
-    const weixinMod = await import(pathToFileURL(path.join(tmp, 'views', 'weixin.js')).href);
-    installFakeDom();
-    const state = fixtureState({
-      view: 'weixin',
-      weixin: {
-        enabled: false,
-        baseUrl: 'https://ilinkai.weixin.qq.com',
-        token: 'secret-token',
-        accountId: 'bot@im.bot',
-        allowFrom: '',
-        routeTag: '',
-        workDir: 'C:\work',
-        model: '',
-        sandbox: 'read-only',
-        codexPath: '',
-        status: {
-          state: 'stopped', message: '微信连接未启动。', accountId: 'bot@im.bot',
-          lastPeerId: '', lastMessageAtMs: 0, processedMessages: 0, hasToken: true,
-        },
-      },
-    });
-    const ctx = makeCtx(appMod, state);
-    const runningStatus = {
-      state: 'running', message: '微信连接正在运行。', accountId: 'bot@im.bot',
-      lastPeerId: 'owner@im.wechat', lastMessageAtMs: Date.now(), processedMessages: 3, hasToken: true,
-    };
-    ctx.api.startWeixin = async () => {
-      ctx._calls.push(['startWeixin']);
-      state.weixin = { ...state.weixin, status: runningStatus };
-      return { ok: true, status: runningStatus };
-    };
-    ctx.api.stopWeixin = async () => {
-      ctx._calls.push(['stopWeixin']);
-      const stopped = { ...runningStatus, state: 'stopped', message: '微信连接已停止。' };
-      state.weixin = { ...state.weixin, status: stopped };
-      return { ok: true, status: stopped };
-    };
-    const root = new FakeNode('main');
-    weixinMod.renderWeixin(root, ctx, new FakeNode('div'));
-    const startButton = root.findTag('button').find((n) => n.textContent.includes('启动'));
-    assert.ok(startButton, '应有启动按钮');
-    for (const handler of startButton.listeners.click || []) await handler({ target: startButton });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.ok(ctx._calls.some((c) => c[0] === 'startWeixin'), '点击启动应调用 startWeixin');
-    assert.match(root.allText(), /运行中/, '状态卡应刷新为运行中');
-    assert.match(root.allText(), /owner@im\.wechat/, '状态卡应显示最近联系人');
-    const stopButton = root.findTag('button').find((n) => n.textContent.includes('停止'));
-    assert.ok(stopButton, '运行中应显示停止按钮');
-    for (const handler of stopButton.listeners.click || []) await handler({ target: stopButton });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.ok(ctx._calls.some((c) => c[0] === 'stopWeixin'), '点击停止应调用 stopWeixin');
-    assert.match(root.allText(), /已停止/, '状态卡应刷新为已停止');
-  } finally {
-    delete globalThis.document;
-    delete globalThis.window;
-    delete globalThis.navigator;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('插件市场：目录修复需明确确认，显示本地缓存状态与授权边界', async () => {
-  const tmp = copyRendererToTemp();
-  try {
-    const appMod = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
-    const pluginsMod = await import(pathToFileURL(path.join(tmp, 'views', 'plugins.js')).href);
-    installFakeDom();
-    const state = fixtureState({ view: 'plugins', plugins: [{
-      id: 'chatgpt-plugin-catalog', name: 'ChatGPT 插件目录修复', version: '1.0.0', category: '工具', icon: 'box',
-      description: '注册本机缓存', detail: '不会恢复远程公共目录或原有已安装记录', builtIn: true,
-      installed: true, enabled: false, active: false, config: {},
-      catalogStatus: { configured: false, catalogAvailable: true, catalogCount: 120, error: '' },
-    }] });
-    const calls = [];
-    const ctx = makeCtx(appMod, state, calls);
-    ctx.api.setPluginEnabled = async (patch) => {
-      calls.push(['setPluginEnabled', patch]);
-      const next = { ...state.plugins[0], enabled: patch.enabled, active: patch.enabled,
-        catalogStatus: { configured: patch.enabled, catalogAvailable: true, catalogCount: 120, error: '' } };
-      state.plugins = [next];
-      return next;
-    };
-    const root = new FakeNode('main');
-    pluginsMod.renderPlugins(root, ctx, new FakeNode('div'));
-    assert.match(root.allText(), /本机缓存：120 个条目/);
-    const toggle = root.findTag('button').find((node) => node.attributes['aria-label'] === '启用ChatGPT 插件目录修复');
-    assert.ok(toggle);
-    toggle.listeners.click[0]();
-    assert.equal(calls.filter((entry) => entry[0] === 'setPluginEnabled').length, 0, '确认前不得修改 Codex 配置');
-    const modal = calls.filter((entry) => entry[0] === 'openModal').at(-1)?.[1];
-    assert.ok(modal);
-    assert.match(modal.allText(), /备份 Codex 配置/);
-    assert.match(modal.allText(), /在「个人」中的本地市场选择并安装插件/);
-    assert.match(modal.allText(), /不能恢复远程公共目录或原有安装记录/);
-    assert.match(modal.allText(), /仍需正常登录和授权/);
-    const confirmRepair = modal.findTag('button').find((node) => node.textContent.includes('备份并启用'));
-    confirmRepair.listeners.click[0]();
-    assert.equal(confirmRepair.disabled, true, '复制进行时禁止重复提交');
-    assert.match(confirmRepair.allText(), /复制和校验中/);
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.ok(calls.some((entry) => entry[0] === 'setPluginEnabled' && entry[1].enabled === true));
-    assert.ok(calls.some((entry) => entry[0] === 'markRelaunchNeeded'));
-    const enabled = new FakeNode('main');
-    pluginsMod.renderPlugins(enabled, ctx, new FakeNode('div'));
-    assert.match(enabled.allText(), /本地市场已注册（120 个条目）/);
-    assert.match(enabled.allText(), /在「个人」选择安装/);
-    assert.match(enabled.allText(), /检查并修复/);
-    state.plugins[0].catalogStatus = { configured: false, catalogAvailable: false, catalogCount: 0, error: '未找到 ChatGPT 的本机插件目录' };
-    const missing = new FakeNode('main');
-    pluginsMod.renderPlugins(missing, ctx, new FakeNode('div'));
-    assert.match(missing.allText(), /未找到 ChatGPT 的本机插件目录/);
-  } finally {
-    delete globalThis.document;
-    delete globalThis.window;
-    delete globalThis.navigator;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
 
 test('使用量页：缓存统计纳入真实零命中、排除未知并按输入 Token 加权', async () => {
   const tmp = copyRendererToTemp();
@@ -4511,170 +4267,35 @@ test('自定义生图配置：可设置截图中的尺寸、比例、画质和�
   }
 });
 
-test('多客户端独立工作台：首页三客户端独立计数、客户端页接入/移出提供商与模型、保留复制 API Key', async () => {
+test('独立提供商页的每张卡片保留掩码、显隐和复制 API Key', async () => {
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [appMod, homeMod, orcaMod, providersMod] = await Promise.all([
-      load('app.js'),
-      load('views/home.js'),
-      load('views/orca.js'),
-      load('views/providers.js'),
-    ]);
+    const [app, { renderProvidersView }] = await Promise.all([load('app.js'), load('views/providers.js')]);
     installFakeDom();
-
-    const providers = [
-      {
-        id: 'p_codex',
-        name: 'Codex专供',
-        api: 'openai',
-        baseUrl: 'https://codex-only.example/v1',
-        apiKey: 'sk-codex-12345678',
-        hasKey: true,
-        enabled: true,
-        clients: ['codex'],
-        models: [{ id: 'gpt-5-codex', label: 'GPT-5 Codex', enabled: true, reasoning: true, clients: ['codex'] }],
-      },
-      {
-        id: 'p_orca',
-        name: 'Orca专供',
-        api: 'anthropic',
-        baseUrl: 'https://orca-only.example/v1',
-        apiKey: 'sk-orca-87654321',
-        hasKey: true,
-        enabled: true,
-        clients: ['orca'],
-        models: [
-          { id: 'claude-orca', label: 'Claude Orca', enabled: true, reasoning: false, clients: ['orca'] },
-          { id: 'claude-draft', label: 'Claude Draft', enabled: false, reasoning: false, clients: ['orca'] },
-        ],
-      },
-    ];
-    const models = [
-      {
-        slug: 'codex专供__gpt-5-codex',
-        orderKey: 'p_codex::gpt-5-codex',
-        providerId: 'p_codex',
-        providerName: 'Codex专供',
-        providerEnabled: true,
-        providerClients: ['codex'],
-        modelClients: ['codex'],
-        assignedClients: ['codex'],
-        modelId: 'gpt-5-codex',
-        label: 'GPT-5 Codex',
-        enabled: true,
-        reasoning: true,
-      },
-      {
-        slug: 'orca专供__claude-orca',
-        orderKey: 'p_orca::claude-orca',
-        providerId: 'p_orca',
-        providerName: 'Orca专供',
-        providerEnabled: true,
-        providerClients: ['orca'],
-        modelClients: ['orca'],
-        assignedClients: ['orca'],
-        modelId: 'claude-orca',
-        label: 'Claude Orca',
-        enabled: true,
-        reasoning: false,
-      },
-    ];
-
-    const state = fixtureState({
-      providers,
-      models,
-      status: {
-        ...fixtureState().status,
-        providers: 2,
-        models: 3,
-        orca: { enabled: true, defaultModel: 'orca专供__claude-orca', defaultAgent: 'codex' },
-        antigravity: { enabled: false, defaultModel: null },
-        clientProviders: { codex: 1, antigravity: 0, orca: 1 },
-        clientModels: { codex: 1, antigravity: 0, orca: 1 },
-      },
-    });
-    const calls = [];
-    const ctx = makeCtx(appMod, state, calls);
-    ctx.renderCurrent = () => {
-      if (state.view === 'orca') orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
-    };
-
-    // 1) 首页三列客户端卡片：独立统计与预设专属客户端新建入口
-    const homeRoot = new FakeNode('main');
-    homeMod.renderHome(homeRoot, ctx, new FakeNode('div'));
-    const blades = homeRoot.find('home-blade');
-    assert.equal(blades.length, 3, '首页必须并排渲染三个客户端独立卡片');
-    assert.match(blades[0].allText(), /绑定提供商1 个可用模型1 个/);
-    assert.match(blades[1].allText(), /绑定提供商0 个可用模型0 个/);
-    assert.match(blades[2].allText(), /绑定提供商1 个可用模型1 个默认模型orca专供__claude-orca/);
-
-    click(buttonsWithText(blades[2], '+ 提供商')[0]);
-    assert.deepEqual(calls.at(-1), ['openProviderForm', null, { defaultClients: ['orca'] }], '从 Orca 卡片新建提供商应默认绑定 Orca');
-    click(buttonsWithText(blades[2], '专属配置')[0]);
-    assert.deepEqual(calls.at(-1), ['navigate', 'orca'], '点击专属配置应跳往对应客户端工作台');
-
-    // 2) Orca 客户端页专属提供商与模型工作台：接入已有提供商、切换单客户端模型、保存专属默认模型
-    state.view = 'orca';
-    const clientRoot = new FakeNode('main');
-    orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
-    assert.match(clientRoot.allText(), /Orca 专属工作台/);
-    assert.match(clientRoot.allText(), /Orca 专属/);
-    assert.match(clientRoot.allText(), /接入已有提供商（1）/);
-
-    const defaultSelect = byAttr(clientRoot, 'aria-label', 'Orca 专属默认模型')[0];
-    assert.ok(defaultSelect, '客户端工作台应提供专属默认模型选择器');
-    defaultSelect.value = '';
-    click(buttonsWithText(clientRoot, '保存默认')[0]);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setClientDefaultModel').at(-1), ['setClientDefaultModel', { client: 'orca', model: null }]);
-
-    const modelPill = byAttr(clientRoot, 'aria-label', 'Orca 模型 Claude Draft')[0];
-    assert.equal(modelPill.getAttribute('aria-pressed'), 'false');
-    click(modelPill);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), [
-      'setModelClients',
-      { providerId: 'p_orca', modelId: 'claude-draft', clients: ['orca'], ensureEnabled: true },
-    ]);
-
-    click(buttonsWithText(clientRoot, 'Codex专供 (1)')[0]);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setProviderClients').at(-1), [
-      'setProviderClients',
-      { providerId: 'p_codex', clients: ['codex', 'orca'] },
-    ]);
-    assert.equal(byAttr(clientRoot, 'aria-label', 'Codex专供 适用客户端 Orca')[0].getAttribute('aria-pressed'), 'true');
-
-    // 3) 完整提供商卡片现在就在客户端页：保留复制 API Key 和适用客户端开关。
-    assert.equal(byAttr(clientRoot, 'title', '复制 API Key').length, 2, '提供商卡片必须保留复制 API Key 入口');
-    const agyScopeBtn = byAttr(clientRoot, 'aria-label', 'Orca专供 适用客户端 Antigravity')[0];
-    assert.equal(agyScopeBtn.getAttribute('aria-pressed'), 'false');
-    click(agyScopeBtn);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setProviderClients').at(-1), [
-      'setProviderClients',
-      { providerId: 'p_orca', clients: ['orca', 'antigravity'] },
-    ]);
-
-    providersMod.openProviderForm(ctx, null, { defaultClients: ['antigravity'] });
-    const formModal = callsOf(ctx, 'openModal').at(-1)[1];
-    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Codex')[0].getAttribute('aria-pressed'), 'false');
-    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Antigravity')[0].getAttribute('aria-pressed'), 'true');
-    assert.equal(byAttr(formModal, 'aria-label', '适用客户端 Orca')[0].getAttribute('aria-pressed'), 'false');
-
-    // 4) 客户端页接入单个模型后，它会出现在当前客户端的管理表中。
-    state.view = 'orca';
-    orcaMod.renderOrca(clientRoot, ctx, new FakeNode('div'));
-    const incoming = byAttr(clientRoot, 'aria-label', 'Orca 模型 GPT-5 Codex')[0];
-    assert.equal(incoming.getAttribute('aria-pressed'), 'false');
-    click(incoming);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), [
-      'setModelClients',
-      { providerId: 'p_codex', modelId: 'gpt-5-codex', clients: ['codex', 'orca'], ensureEnabled: true },
-    ]);
-    assert.ok(clientRoot.find('tbody-row').some((row) => row.dataset.orderKey === 'p_codex::gpt-5-codex'));
+    const ctx = makeCtx(app, fixtureState());
+    const root = new FakeNode('main');
+    const actions = new FakeNode('div');
+    const render = () => renderProvidersView(root, ctx, actions);
+    ctx.renderCurrent = render;
+    ctx.copyText = async (value) => { ctx._calls.push(['copyText', value]); };
+    render();
+    const card = () => root.find('pcard')[0];
+    const key = ctx.state.providers[0].apiKey;
+    assert.ok(key);
+    assert.equal(card().allText().includes(key), false);
+    assert.match(card().allText(), /sk-•+1234/);
+    assert.equal(byAttr(root, 'aria-label', '复制 API Key').length, ctx.state.providers.length);
+    assert.equal(byAttr(root, 'aria-label', '显示 API Key').length, ctx.state.providers.length);
+    assert.equal(byAttr(root.find('pcard')[1], 'aria-label', '复制 API Key')[0].disabled, true);
+    assert.equal(root.findTag('input').filter((node) => node.attributes.type === 'checkbox').length, 0);
+    click(byAttr(card(), 'aria-label', '复制 API Key')[0]);
+    assert.deepEqual(callsOf(ctx, 'copyText').at(-1), ['copyText', key]);
+    click(byAttr(card(), 'aria-label', '显示 API Key')[0]);
+    assert.ok(card().allText().includes(key));
+    click(byAttr(card(), 'aria-label', '隐藏 API Key')[0]);
+    assert.equal(card().allText().includes(key), false);
+    assert.deepEqual(actions.children.map((node) => node.textContent), ['导入配置', '导出配置', '添加提供商']);
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -4687,14 +4308,14 @@ test('提供商客户端开关即时反馈，连续点按不丢失，保存失�
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [app, { renderProviders }] = await Promise.all([load('app.js'), load('views/providers.js')]);
+    const [app, { renderProvidersView }] = await Promise.all([load('app.js'), load('views/providers.js')]);
     installFakeDom();
     const state = fixtureState();
     const [provider] = state.providers;
     provider.clients = ['codex'];
     const ctx = makeCtx(app, state);
     const root = new FakeNode('main');
-    const render = () => root.replaceChildren(renderProviders(ctx, 'codex'));
+    const render = () => renderProvidersView(root, ctx, new FakeNode('div'));
     ctx.renderCurrent = render;
     const save = ctx.api.setProviderClients;
     const pending = [];
@@ -4724,10 +4345,11 @@ test('提供商客户端开关即时反馈，连续点按不丢失，保存失�
     assert.equal(pressed('Antigravity'), 'true', '先前响应不能覆盖尚未保存的选择，也不应在未完成时移出列表');
     pending[1].reject(new Error('写入失败'));
     await flush();
-    assert.equal(pill('Codex'), undefined, '应回到已保存的未分配状态，提供商从当前客户端移到资源池');
+    assert.equal(pressed('Codex'), 'false');
+    assert.equal(pressed('Antigravity'), 'false', '写入失败后恢复上次已保存的范围，卡片仍在统一资源池');
     assert.equal(callsOf(ctx, 'toastError').length, 1);
 
-    click(buttonsWithText(root, `${provider.name} (${provider.models.length})`)[0]);
+    click(pill('Codex'));
     pending[2].resolve();
     await flush();
     assert.deepEqual(state.providers[0].clients, ['codex']);
@@ -4740,61 +4362,30 @@ test('提供商客户端开关即时反馈，连续点按不丢失，保存失�
   }
 });
 
-test('客户端内的模型表只列当前客户端模型，不显示全部筛选或逐行客户端提示', async () => {
+test('提供商页为远端模型保留独立的全局启用开关', async () => {
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [app, codex, agy, orca] = await Promise.all([
-      load('app.js'), load('views/codex.js'), load('views/antigravity.js'), load('views/orca.js'),
-    ]);
+    const [app, providers] = await Promise.all([load('app.js'), load('views/providers.js')]);
     installFakeDom();
-    const state = fixtureState();
-    const names = ['Codex 专用模型', 'Antigravity 专用模型', 'Orca 专用模型'];
-    state.models.forEach((model, index) => {
-      model.label = names[index];
-      model.assignedClients = [['codex'], ['antigravity'], ['orca']][index];
-      model.enabled = true;
-    });
+    const state = fixtureState({ view: 'providers' });
+    const remote = { ...state.models[0], providerId: 'remote_demo', modelId: 'origin::model', label: '远端测试模型', remote: true, enabled: true };
+    state.models.push(remote, { ...remote, modelId: 'origin::hidden', label: '已隐藏远端模型', hidden: true });
     const ctx = makeCtx(app, state);
-    const renderers = [codex.renderCodex, agy.renderAntigravity, orca.renderOrca];
-    for (const [index, client] of ['codex', 'antigravity', 'orca'].entries()) {
-      state.view = client;
-      const root = new FakeNode('main');
-      renderers[index](root, ctx, new FakeNode('div'));
-      const rows = root.find('tbody-row');
-      assert.equal(rows.length, 1, `${client} should show its model in the managed table`);
-      assert.equal(rows[0].find('cell-label-text')[0].textContent, names[index]);
-      assert.equal(rows[0].find('client-scope-pill').length, 0);
-      assert.equal(root.find('client-filter-bar').length, 0);
-      assert.doesNotMatch(root.allText(), /全部模型/);
-      if (index > 0) {
-        click(buttonsWithText(rows[0], '设为默认')[0]);
-        await flush();
-        assert.deepEqual(callsOf(ctx, 'setClientDefaultModel').at(-1), [
-          'setClientDefaultModel', { client, model: state.models[index].slug },
-        ]);
-      }
-    }
-    const remote = {
-      providerId: 'remote_peer', modelId: 'provider::peer-model', label: '远端专用模型', slug: 'remote_peer__provider::peer-model',
-      orderKey: 'remote_peer::provider::peer-model', remote: true, assignedClients: ['codex'], enabled: true,
+    ctx.api.setRemoteModelEnabled = async (patch) => {
+      ctx._calls.push(['setRemoteModelEnabled', patch]);
+      return state.status;
     };
-    state.models.push(remote);
-    state.view = 'orca';
     const root = new FakeNode('main');
-    ctx.renderCurrent = () => orca.renderOrca(root, ctx, new FakeNode('div'));
-    ctx.renderCurrent();
-    assert.equal(root.find('tbody-row').length, 1, '未分配的远端模型不应出现在模型管理表');
-    click(byAttr(root, 'aria-label', '接入远端专用模型')[0]);
+    providers.renderProvidersView(root, ctx, new FakeNode('div'));
+    const controls = root.find('provider-remote-models')[0];
+    assert.doesNotMatch(controls.allText(), /已隐藏远端模型/);
+    const [toggle] = byAttr(controls, 'role', 'switch');
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    click(toggle);
     await flush();
-    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1)[1], {
-      providerId: 'remote_peer', modelId: 'provider::peer-model', clients: ['codex', 'orca'], ensureEnabled: true,
-    });
-    assert.ok(root.find('tbody-row').some((row) => row.dataset.orderKey === remote.orderKey));
-    click(byAttr(root, 'aria-label', '移出远端专用模型')[0]);
-    await flush();
-    assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1)[1].clients, ['codex']);
-    assert.equal(root.find('tbody-row').length, 1, '仅从当前客户端移出，不应删除远端模型');
+    assert.deepEqual(callsOf(ctx, 'setRemoteModelEnabled'), [['setRemoteModelEnabled', { providerId: remote.providerId, modelId: remote.modelId, enabled: false }]]);
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -4803,49 +4394,76 @@ test('客户端内的模型表只列当前客户端模型，不显示全部筛�
   }
 });
 
-test('三个客户端直接管理各自的提供商，接入未分配提供商后保留完整卡片功能', async () => {
+test('三个客户端的默认模型即选即存、过滤和模型分配使用同一工作台', async () => {
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [app, { renderCodex }, { renderAntigravity }, { renderOrca }] = await Promise.all([
-      load('app.js'), load('views/codex.js'), load('views/antigravity.js'), load('views/orca.js'),
-    ]);
+    const app = await load('app.js');
     installFakeDom();
-    const state = fixtureState({ providers: [
-      { id: 'p_a', name: '第一个上游', apiKey: 'test-key-one', clients: ['codex', 'orca'], models: [] },
-      { id: 'p_b', name: '第二个上游', apiKey: 'test-key-two', clients: ['antigravity'], models: [] },
-      { id: 'p_detached', name: '待接入上游', apiKey: 'test-key-detached', clients: [], models: [] },
-    ] });
-    const ctx = makeCtx(app, state);
-    ctx.copyText = async (text) => { ctx._calls.push(['copyText', text]); };
-    const root = new FakeNode('main');
-    const renderers = { codex: renderCodex, antigravity: renderAntigravity, orca: renderOrca };
-    ctx.renderCurrent = () => renderers[state.view](root, ctx, new FakeNode('div'));
-    const names = () => root.find('pcard-name').map((node) => node.textContent);
-    for (const [client, name] of [['codex', '第一个上游'], ['antigravity', '第二个上游'], ['orca', '第一个上游']]) {
-      state.view = client;
-      ctx.renderCurrent();
-      assert.deepEqual(names(), [name], `${client} only shows providers assigned to it`);
-      const [card] = root.find('pcard');
-      assert.equal(byAttr(card, 'aria-label', '复制 API Key').length, 1);
-      assert.equal(buttonsWithText(card, '测试连接').length, 1);
-      assert.equal(buttonsWithText(card, '编辑').length, 1);
-      assert.equal(byAttr(card, 'aria-label', `${name} 适用客户端 Orca`).length, 1);
-      click(buttonsWithText(root, '添加提供商')[0]);
-      const form = callsOf(ctx, 'openModal').at(-1)[1];
-      assert.deepEqual(['Codex', 'Antigravity', 'Orca'].map((label) => byAttr(form, 'aria-label', `适用客户端 ${label}`)[0].getAttribute('aria-pressed')),
-        ['codex', 'antigravity', 'orca'].map((id) => String(id === client)));
+    for (const [client, name, renderName] of [['codex', 'Codex', 'renderCodex'],
+      ['antigravity', 'Antigravity', 'renderAntigravity'], ['orca', 'Orca', 'renderOrca']]) {
+      const view = await load('views/' + client + '.js');
+      const state = fixtureState({ view: client });
+      const scoped = state.models[0];
+      const other = state.models[1];
+      const elsewhere = client === 'orca' ? 'codex' : 'orca';
+      Object.assign(scoped, { assignedClients: [client], providerClients: ['codex', 'antigravity', 'orca'] });
+      Object.assign(other, { assignedClients: [elsewhere], providerClients: ['codex', 'antigravity', 'orca'] });
+      const paused = state.models[2];
+      Object.assign(paused, { assignedClients: [client, elsewhere], enabled: false, providerEnabled: true });
+      const blocked = { ...paused, label: '停用提供商的模型', orderKey: 'blocked::model', providerId: 'blocked', providerEnabled: false };
+      state.models.push(blocked);
+      const ctx = makeCtx(app, state);
+      const root = new FakeNode('main');
+      const render = () => view[renderName](root, ctx, new FakeNode('div'));
+      ctx.renderCurrent = render;
+      render();
+      const picker = () => byAttr(root, 'aria-label', name + ' 专属默认模型')[0];
+      const choose = (value) => { picker().value = value; picker().listeners.change[0]({ target: picker() }); };
+      assert.ok(picker().findTag('option').some((n) => n.value === scoped.slug));
+      assert.ok(picker().findTag('option').every((n) => n.value !== other.slug));
+      assert.equal(buttonsWithText(root, '保存默认').length, 0);
+      for (const value of [scoped.slug, '']) {
+        choose(value);
+        await flush();
+        if (client === 'codex') assert.deepEqual(callsOf(ctx, 'setInject').at(-1), ['setInject', { defaultModel: value || null }]);
+        else assert.deepEqual(callsOf(ctx, 'setClientDefaultModel').at(-1), ['setClientDefaultModel', { client, model: value || null }]);
+      }
+      const assigned = () => byAttr(root, 'aria-label', name + ' 模型 ' + other.label)[0];
+      assert.equal(assigned().getAttribute('aria-checked'), 'false', '所有模型可见，可从当前面板直接接入');
+      const only = root.findTag('input').find((n) => n.attributes.type === 'checkbox');
+      only.listeners.change[0]({ target: { checked: true } });
+      assert.equal(assigned(), undefined, '过滤后不显示其他客户端的模型');
+      only.listeners.change[0]({ target: { checked: false } });
+      click(assigned());
+      assert.equal(assigned().getAttribute('aria-checked'), 'true', '分配先乐观反馈');
+      await flush();
+      assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), ['setModelClients', {
+        providerId: other.providerId, modelId: other.modelId, clients: ['codex', 'antigravity', 'orca'].filter((id) => id === elsewhere || id === client), ensureEnabled: true,
+      }]);
+      assert.equal(assigned().getAttribute('aria-checked'), 'true');
+      click(assigned());
+      await flush();
+      assert.equal(assigned().getAttribute('aria-checked'), 'false');
+      assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), ['setModelClients', {
+        providerId: other.providerId, modelId: other.modelId, clients: [elsewhere], ensureEnabled: false,
+      }]);
+      const pausedSwitch = () => byAttr(root, 'aria-label', name + ' 模型 ' + paused.label)[0];
+      assert.equal(pausedSwitch().getAttribute('aria-checked'), 'false', '已分配但停用的模型应显示关闭');
+      click(pausedSwitch());
+      await flush();
+      assert.equal(pausedSwitch().getAttribute('aria-checked'), 'true');
+      assert.deepEqual(callsOf(ctx, 'setModelClients').at(-1), ['setModelClients', {
+        providerId: paused.providerId, modelId: paused.modelId, clients: ['codex', 'antigravity', 'orca'].filter((id) => id === elsewhere || id === client), ensureEnabled: true,
+      }]);
+      const blockedSwitch = byAttr(root, 'aria-label', name + ' 模型 ' + blocked.label)[0];
+      assert.equal(blockedSwitch.disabled, true);
+      assert.equal(blockedSwitch.getAttribute('aria-checked'), 'false');
+      assert.equal(blockedSwitch.getAttribute('title'), '提供商已停用');
+      click(blockedSwitch);
+      await flush();
+      assert.equal(callsOf(ctx, 'setModelClients').length, 3, '不要从客户端页重新启用已停用的提供商');
     }
-    click(byAttr(root.find('pcard')[0], 'aria-label', '复制 API Key')[0]);
-    assert.deepEqual(callsOf(ctx, 'copyText').at(-1), ['copyText', 'test-key-one']);
-    click(buttonsWithText(root, '待接入上游 (0)')[0]);
-    await flush();
-    assert.deepEqual(state.providers.find((p) => p.id === 'p_detached').clients, ['orca']);
-    assert.deepEqual(names(), ['第一个上游', '待接入上游']);
-    click(byAttr(root, 'aria-label', '待接入上游 适用客户端 Orca')[0]);
-    await flush();
-    assert.deepEqual(names(), ['第一个上游']);
-    assert.ok(buttonsWithText(root, '待接入上游 (0)').length, '取消最后一项分配后仍可重新接入');
   } finally {
     delete globalThis.document;
     delete globalThis.window;
@@ -4870,11 +4488,11 @@ test('Antigravity 本机设置可保存或清空自动压缩阈值', async () =>
     const root = new FakeNode('main');
     const actions = new FakeNode('div');
     agy.renderAntigravity(root, ctx, actions);
-    const input = byAttr(root.children[1], 'aria-label', '自动压缩阈值')[0];
+    const input = byAttr(root.children[2], 'aria-label', '自动压缩阈值')[0];
     assert.ok(input);
     assert.equal(input.value, '120K');
-    assert.match(root.children[1].allText(), /下次.*网关模式/);
-    const save = buttonsWithText(root.children[1], '保存阈值')[0];
+    assert.match(root.children[2].allText(), /下次.*网关模式/);
+    const save = buttonsWithText(root.children[2], '保存阈值')[0];
     input.value = '80%';
     await save.listeners.click[0]();
     assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
@@ -4910,6 +4528,8 @@ test('Antigravity 与 Orca 模型页共用每个模型的上下文窗口，不�
     };
     const buttonFor = (client) => byAttr(modelView.renderModels(ctx, client), 'aria-label', `设置上下文窗口 ${model.label || model.modelId}`)[0];
     assert.equal(buttonFor('codex'), undefined);
+    assert.equal(buttonFor('orca').textContent, '400K');
+    assert.ok(/\bbtn-accent\b/.test(buttonFor('orca').className));
     const open = (client) => {
       const button = buttonFor(client);
       assert.ok(button);
@@ -4931,6 +4551,12 @@ test('Antigravity 与 Orca 模型页共用每个模型的上下文窗口，不�
       { client: 'antigravity', modelKey: key, windowTokens: null },
     ]);
     assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
+    for (const client of ['antigravity', 'orca']) {
+      const button = buttonFor(client);
+      assert.equal(button.textContent, '默认窗口');
+      assert.match(button.className, /\bmodel-context\b/);
+      assert.doesNotMatch(button.className, /\bbtn-accent\b/);
+    }
   } finally {
     delete globalThis.document;
     delete globalThis.window;

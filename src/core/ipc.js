@@ -208,13 +208,12 @@ function registerIpc(deps) {
     return publish();
   };
 
-  require('./client-ipc.js').registerClientIpc({ handle, ctx, dialog, publish });
+  require('./client-ipc.js').registerClientIpc({ handle, ctx, dialog, shell, publish });
 
   // ---- 状态 ----
   const pluginWithRuntime = (plugin) => plugin?.id === 'custom-imagegen'
     ? { ...plugin, imageStatus: ctx.imagegenSkill?.status?.() || null }
-    : plugin?.id === 'chatgpt-plugin-catalog'
-      ? { ...plugin, catalogStatus: ctx.chatgptPluginRecovery?.status?.() || null } : plugin;
+    : plugin;
 
   function changeImagePlugin(enabled, config, persist) {
     const runtime = ctx.imagegenSkill;
@@ -227,25 +226,6 @@ function registerIpc(deps) {
     catch (err) {
       try { result.rollback(); }
       catch (rollbackError) { throw new Error('插件状态保存失败，生图配置回退也失败：' + rollbackError.message); }
-      throw err;
-    }
-  }
-
-  async function changeCatalogPlugin(enabled, persist) {
-    const recovery = ctx.chatgptPluginRecovery;
-    if (!recovery) throw new Error('ChatGPT 插件目录修复功能不可用');
-    const previous = plugins.get('chatgpt-plugin-catalog');
-    if (enabled && !previous.installed) throw new Error('请先安装插件');
-    const result = await recovery.setEnabled(enabled);
-    try {
-      return pluginWithRuntime(persist());
-    } catch (err) {
-      if (result.changed) {
-        try { result.rollback(); }
-        catch (rollbackError) {
-          throw new Error('插件状态保存失败，配置回退也失败，请检查 Codex 配置及备份：' + rollbackError.message);
-        }
-      }
       throw err;
     }
   }
@@ -264,28 +244,19 @@ function registerIpc(deps) {
   handle('gptplus:plugin:install', (id) => {
     if (!plugins) throw new Error('插件管理器不可用');
     if (id === 'custom-imagegen' && plugins.get(id).installed) return pluginWithRuntime(plugins.get(id));
-    if (id === 'chatgpt-plugin-catalog' && plugins.get(id).installed) return pluginWithRuntime(plugins.get(id));
     return pluginWithRuntime(plugins.install(id));
   });
-  handle('gptplus:plugin:uninstall', async (id) => {
+  handle('gptplus:plugin:uninstall', (id) => {
     if (!plugins) throw new Error('插件管理器不可用');
     const plugin = plugins.get(id);
     if (plugin.id === 'custom-imagegen') return changeImagePlugin(false, plugins.config(plugin.id), () => plugins.uninstall(id));
-    if (plugin.id === 'weixin') await ctx.weixinConnect?.stop?.({ persist: false });
-    if (plugin.id === 'chatgpt-plugin-catalog') {
-      return changeCatalogPlugin(false, () => plugins.uninstall(id));
-    }
     return pluginWithRuntime(plugins.uninstall(id));
   });
-  handle('gptplus:plugin:enabled:set', async (patch = {}) => {
+  handle('gptplus:plugin:enabled:set', (patch = {}) => {
     if (!plugins) throw new Error('插件管理器不可用');
     const id = String(patch.id || '').trim();
     const enabled = patch.enabled === true;
     if (id === 'custom-imagegen') return changeImagePlugin(enabled, plugins.config(id), () => plugins.setEnabled(id, enabled));
-    if (!enabled && id === 'weixin') await ctx.weixinConnect?.stop?.({ persist: false });
-    if (id === 'chatgpt-plugin-catalog') {
-      return changeCatalogPlugin(enabled, () => plugins.setEnabled(id, enabled));
-    }
     return pluginWithRuntime(plugins.setEnabled(id, enabled));
   });
   handle('gptplus:plugin:config:set', (patch = {}) => {
@@ -811,96 +782,6 @@ function registerIpc(deps) {
     const next = String(label || '').trim();
     if (!next || next.length > 512) throw new Error('显示名不能为空且不能超过 512 个字符');
     return updateRemoteModel(providerId, modelId, (model) => { model.label = next; model.customLabel = next; });
-  });
-
-  // ---- 微信连接（iLink） ----
-  function requireWeixinPlugin() {
-    if (plugins && !plugins.isActive('weixin')) throw new Error('微信连接插件未启用');
-  }
-
-  function weixinView() {
-    const cfg = store.get().weixin;
-    return {
-      ...cfg,
-      status: ctx.weixinConnect.getStatus(),
-    };
-  }
-
-  handle('gptplus:weixin:get', () => weixinView());
-  handle('gptplus:weixin:status', () => ctx.weixinConnect.getStatus());
-
-  handle('gptplus:weixin:set', (patch = {}) => {
-    const current = store.get().weixin;
-    const next = { ...current };
-    for (const key of ['baseUrl', 'token', 'accountId', 'allowFrom', 'routeTag', 'workDir', 'model', 'codexPath']) {
-      if (patch[key] !== undefined) next[key] = String(patch[key] ?? '').trim();
-    }
-    if (patch.sandbox !== undefined) {
-      if (!['read-only', 'workspace-write', 'danger-full-access'].includes(patch.sandbox)) {
-        throw new Error('无效的沙箱权限');
-      }
-      next.sandbox = patch.sandbox;
-    }
-    if (patch.enabled !== undefined) next.enabled = patch.enabled === true;
-    if (next.baseUrl && !/^https?:\/\//i.test(next.baseUrl)) throw new Error('iLink API 地址必须是 http(s) URL');
-    next.baseUrl = next.baseUrl.replace(/\/+$/, '');
-    if (next.enabled && !next.token) throw new Error('请先扫码登录微信');
-
-    store.update((draft) => {
-      draft.weixin = next;
-    });
-    ctx.log({ level: 'info', msg: '微信连接设置已保存' });
-    return weixinView();
-  });
-
-  handle('gptplus:weixin:start', async () => {
-    requireWeixinPlugin();
-    const result = await ctx.weixinConnect.start();
-    ctx.log(result.ok
-      ? { level: 'info', msg: '微信连接已启动' }
-      : { level: 'warn', msg: `微信连接启动失败: ${result.error}` });
-    return result;
-  });
-
-  handle('gptplus:weixin:stop', async () => {
-    const result = await ctx.weixinConnect.stop();
-    ctx.log({ level: 'warn', msg: '微信连接已停止' });
-    return result;
-  });
-
-  handle('gptplus:weixin:qr:start', (patch = {}) => {
-    requireWeixinPlugin();
-    return ctx.weixinConnect.qrStart({
-      baseUrl: patch.baseUrl,
-      routeTag: patch.routeTag,
-    });
-  });
-  handle('gptplus:weixin:qr:status', () => ctx.weixinConnect.qrStatus());
-
-  handle('gptplus:weixin:pick-workdir', async () => {
-    const result = await dialog.showOpenDialog({
-      title: '选择微信连接工作目录',
-      properties: ['openDirectory', 'createDirectory'],
-    });
-    return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
-  });
-
-  handle('gptplus:weixin:pick-codex', async () => {
-    const result = await dialog.showOpenDialog({
-      title: '选择 Codex CLI',
-      properties: ['openFile'],
-      filters: [{ name: 'Codex CLI', extensions: ['exe', 'cmd', 'bat'] }],
-    });
-    return result.canceled || !result.filePaths.length ? null : result.filePaths[0];
-  });
-
-  handle('gptplus:weixin:detect-codex', async () => {
-    const { resolveCodexCli } = require('./codex-cli.js');
-    return resolveCodexCli({ chatgptPath: store.get().chatgpt?.executablePath || null });
-  });
-
-  handle('gptplus:weixin:open-link', async (url) => {
-    return openExternalHttpUrl(url);
   });
 
   // ---- 模型与网关 ----

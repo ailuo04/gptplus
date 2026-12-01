@@ -1,5 +1,5 @@
 // 三个客户端共用的模型管理表和拖动排序交互。
-import { clientButton, clientModelOptions, modelHasClient } from './client-ui.js';
+import { CLIENT_NAMES, CLIENT_ORDER, applyPartitionResult, clientButton, modelHasClient } from './client-ui.js';
 
 const filters = new Map();
 const viewState = { busy: false };
@@ -21,12 +21,15 @@ const dragState = {
   onBlur: null,
 };
 
-/** 只列出当前客户端已分配的模型（含停用和已隐藏的远端模型）。 */
-export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultModel) {
+/** 当前客户端在同一份资源列表中分配模型、选默认并排序。 */
+export function renderModels(ctx, clientId, defaultModel = '') {
   if (dragState.row) cancelModelDrag();
   const { el, icon } = ctx;
   const supportsAgyContext = clientId === 'antigravity' || clientId === 'orca';
-  const models = (ctx.state.models || []).filter((model) => modelHasClient(model, clientId));
+  const models = ctx.state.models || [];
+  const clientName = CLIENT_NAMES[clientId];
+  const activeForClient = (model) => model.enabled && model.providerEnabled !== false && !model.hidden && modelHasClient(model, clientId);
+  const scoped = models.filter(activeForClient);
   const filter = filters.get(clientId) || { query: '', onlyEnabled: false };
   filters.set(clientId, filter);
   const rowsBox = el('div', { class: 'table' });
@@ -35,7 +38,7 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
   function refresh() {
     if (dragState.rowsBox === rowsBox) cancelModelDrag();
     const visible = models.filter((m) => {
-      if (filter.onlyEnabled && !m.enabled) return false;
+      if (filter.onlyEnabled && !activeForClient(m)) return false;
       if (!filter.query) return true;
       return (
         String(m.label || '').toLowerCase().includes(filter.query) ||
@@ -46,25 +49,19 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
     });
     countLabel.textContent = `显示 ${visible.length} / ${models.length} 个`;
 
-    const head = el('div', { class: 'trow thead' }, [
-      el('span', { text: '显示名' }),
-      el('span', { text: '模型 ID', title: 'slug：本地网关使用的模型 ID' }),
-      el('span', { text: '来源提供商' }),
-      el('span', { text: '状态' }),
-      el('span', { text: '推理' }),
-      el('span', { text: '默认' }),
-      el('span', { text: '操作' }),
-    ]);
-
     const rows = visible.map((m, index) => {
-      const isDefault = m.slug === defaultModel;
+      const active = activeForClient(m);
+      const isDefault = active && m.slug === defaultModel;
+      const label = m.label || m.modelId;
       const row = el('div', {
         class: 'trow tbody-row' + (m.enabled ? '' : ' is-off') + (isDefault ? ' is-default' : ''),
         data: { orderKey: m.orderKey || `${m.providerId}::${m.modelId}` },
       }, [
         el('div', { class: 'cell-label' }, [
-          el('span', { class: 'cell-label-text', title: m.label || m.modelId, text: m.label || m.modelId }),
+          el('span', { class: 'cell-label-text', title: label, text: label }),
           m.isNew ? el('span', { class: 'chip chip-warn', text: '新增' }) : null,
+          m.reasoning ? el('span', { class: 'chip chip-accent', text: '推理' }) : null,
+          m.remote ? el('span', { class: 'chip', text: m.hidden ? '已删除' : '远端' }) : null,
         ]),
         el('div', { class: 'cell-slug' }, [
           el('span', { class: 'slug-text', title: m.slug, text: m.slug }),
@@ -77,51 +74,35 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
           }, [icon('copy', 12)]),
         ]),
         el('div', { class: 'cell-provider', title: m.providerName, text: m.providerName }),
-        el('div', {}, [modelSwitch(ctx, m)]),
-        el('div', {}, [
-          m.remote ? el('span', { class: 'chip chip-codex', text: '远端' }) : null,
-          m.remote && !m.detected ? el('span', { class: 'chip chip-err', text: '未检测到' }) : null,
-          m.remote && m.hidden ? el('span', { class: 'chip chip-warn', text: '本机已删除' }) : null,
-          m.reasoning
-            ? el('span', { class: 'chip chip-accent', text: '推理' })
-            : !m.remote ? el('span', { class: 'faint', text: '—' }) : null,
-        ]),
-        el('div', {}, [
-          isDefault
-            ? el('span', { class: 'chip chip-accent', text: '当前默认' })
-            : el('button', {
-                class: 'btn btn-sm btn-accent',
-                type: 'button',
-                // 停用模型当默认会被后端静默换成别的 slug，界面提示与实际写入不符；
-                // 这里直接不给按钮。
-                disabled: viewState.busy || !m.enabled ? true : null,
-                title: m.enabled ? '设为默认' : '该模型已停用，不能设为默认',
-                on: { click: () => void setDefaultModel(ctx, clientId, m.slug) },
-              }, [el('span', { text: '设为默认' })]),
+        el('div', { class: 'cell-client-assignment', title: m.providerEnabled === false ? '提供商已停用' : null }, [
+          assignmentSwitch(ctx, m, clientId, active),
         ]),
         el('div', { class: 'model-order-actions' }),
       ]);
       row.lastElementChild.append(
         ...[
-          supportsAgyContext ? agyContextButton(ctx, m, clientId) : null,
-          remoteLabelButton(ctx, m),
-          deleteModelButton(ctx, m),
-          dragHandle(ctx, row, filter.query || filter.onlyEnabled, visible, index),
+          isDefault ? el('span', { class: 'chip chip-accent model-default-badge', text: '当前默认' })
+            : active ? clientButton(ctx, '设为默认', () => save(m.slug), { size: 'btn-xs', className: 'model-make-default' }) : null,
+          supportsAgyContext ? agyContextButton(ctx, m, clientId, active) : null,
+          el('div', { class: 'model-action-icons' }, [remoteLabelButton(ctx, m), deleteModelButton(ctx, m),
+            dragHandle(ctx, row, filter.query || filter.onlyEnabled, visible, index)]),
         ].filter(Boolean),
       );
       return row;
     });
 
     if (!rows.length) {
-      rowsBox.replaceChildren(
-        el('div', { class: 'log-empty' }, [
-          el('div', { text: models.length ? '没有匹配的模型' : '当前客户端还没有分配模型' }),
-          el('div', { class: 'faint', text: models.length ? '清空搜索框或取消「只看已启用」' : '可在上方接入提供商或为当前客户端启用模型。' }),
-        ]),
-      );
+      rowsBox.replaceChildren(el('div', { class: 'log-empty' }, [
+        el('div', { text: models.length ? '没有匹配的模型' : '还没有可用模型' }),
+        models.length ? el('span', { class: 'hint', text: '清空搜索或切换为全部模型。' })
+          : clientButton(ctx, '去添加提供商', () => ctx.navigate('providers'), { icon: 'plus' }),
+      ]));
       return;
     }
-    rowsBox.replaceChildren(head, ...rows);
+    rowsBox.replaceChildren(el('div', { class: 'trow model-grid-header', attrs: { 'aria-hidden': 'true' } }, [
+      el('span', { text: '模型' }), el('span', { text: '网关 slug' }), el('span', { text: '提供商' }),
+      el('span', { text: '当前端' }), el('span', { text: '默认与操作' }),
+    ]), ...rows);
     if (!filter.query && !filter.onlyEnabled) {
       bindDragRows(ctx, rows);
     }
@@ -152,37 +133,92 @@ export function renderModels(ctx, clientId, defaultModel = '', onSaveDefaultMode
     },
   });
 
+  let savedDefault = defaultModel || '';
+  const selectedDefault = scoped.find((m) => m.slug === savedDefault);
+  const optionLabel = (m) => `${m.label || m.slug} · ${m.providerName || '—'}`;
+  const defaultSelect = el('select', { class: 'input wb-default-select', disabled: !scoped.length,
+    attrs: { 'aria-label': `${clientName} 专属默认模型` },
+    title: selectedDefault ? optionLabel(selectedDefault) : '自动顺位（首个可用模型）',
+    on: { change: () => void save(defaultSelect.value || null) },
+  }, [el('option', { value: '', text: '自动顺位（首个可用模型）' }), ...scoped.map((m) =>
+    el('option', { value: m.slug, text: optionLabel(m) }))]);
+  defaultSelect.value = savedDefault;
+  async function save(slug) {
+    if (viewState.busy) { defaultSelect.value = savedDefault; return; }
+    viewState.busy = true;
+    defaultSelect.disabled = true;
+    try {
+      const result = clientId === 'codex'
+        ? await ctx.api.setInject({ defaultModel: slug }) : await ctx.api.setClientDefaultModel({ client: clientId, model: slug });
+      if (result) {
+        ctx.state.status = result;
+        if (result.inject) ctx.state.inject = { ...ctx.state.inject, ...result.inject };
+        if (Array.isArray(result.models)) ctx.state.models = result.models;
+      }
+      savedDefault = (clientId === 'codex' ? result?.inject?.defaultModel : result?.[clientId]?.defaultModel) || slug || '';
+      if (clientId === 'codex') markRelaunchIfInjected(ctx);
+      ctx.toast(slug ? '默认模型已保存' : '默认模型已设为自动顺位', 'ok');
+      ctx.renderChrome?.();
+      ctx.renderCurrent?.(true, { preserveScrollTop: true });
+    } catch (err) { ctx.toastError(err, '设置默认模型失败'); }
+    finally { viewState.busy = false; defaultSelect.disabled = !scoped.length; defaultSelect.value = savedDefault; }
+  }
+
   refresh();
 
   return el('section', { class: `card client-panel client-models-card client-${clientId}` }, [
     el('header', { class: 'card-head' }, [
       icon('box', 14),
-      el('h2', { class: 'card-title', text: '模型管理' }),
+      el('h2', { class: 'card-title', text: '专属模型' }),
       countLabel,
-      el('span', { class: 'right' }),
-      el('label', { class: 'check' }, [onlyCheck, el('span', { text: '只看已启用' })]),
     ]),
     el('div', { class: 'card-body client-panel-body' }, [
-      ...clientModelOptions(ctx, { target: clientId, defaultModelSlug: defaultModel, onSaveDefaultModel }),
-      el('div', { class: 'toolbar model-filter-toolbar' }, [searchInput]),
+      el('div', { class: 'model-filter-toolbar' }, [
+        el('label', { class: 'model-default-picker' }, [el('span', { text: '默认首选' }), defaultSelect]),
+        searchInput,
+        el('label', { class: 'check' }, [onlyCheck, el('span', { text: '仅当前客户端已启用' })]),
+      ]),
       rowsBox,
-      supportsAgyContext && models.length ? el('div', { class: 'hint', text: '点模型行的方框按钮设置上下文窗口，Antigravity 和 Orca 中的 agy 网关会话共用该设置。' }) : null,
-      el('div', {
-        class: 'hint',
-        text: '拖动右侧把手调整顺序。状态开关和删除会影响该模型关联的所有客户端；仅调整当前客户端的分配，请使用上方提供商卡片或远端模型分配。',
-      }),
     ]),
   ]);
 }
 
-function agyContextButton(ctx, model, client) {
-  const { el, icon } = ctx;
+function assignmentSwitch(ctx, model, target, active) {
+  const label = model.label || model.modelId;
+  const { el } = ctx;
+  const providerPaused = model.providerEnabled === false;
+  const blocked = providerPaused || model.hidden;
+  const reason = providerPaused ? '提供商已停用' : model.hidden ? '先恢复该模型' : null;
+  const button = el('button', { class: `switch client-switch client-${target}`, type: 'button', role: 'switch',
+    disabled: blocked || viewState.busy,
+    title: reason || (active ? '从当前客户端移出' : '为当前客户端启用'),
+    attrs: { 'aria-checked': String(!!active), 'aria-label': `${CLIENT_NAMES[target]} 模型 ${label}`, 'aria-description': reason },
+    on: { click: async () => {
+      if (button.disabled || viewState.busy) return;
+      button.disabled = true;
+      const next = !active;
+      button.setAttribute('aria-checked', String(next));
+      try {
+        const clients = CLIENT_ORDER.filter((id) => id === target ? next : modelHasClient(model, id));
+        const result = await ctx.api.setModelClients({ providerId: model.providerId, modelId: model.modelId, clients, ensureEnabled: next });
+        applyPartitionResult(ctx, result, target === 'codex' || (next && modelHasClient(model, 'codex') && !model.enabled));
+      } catch (err) {
+        button.setAttribute('aria-checked', String(!!active));
+        ctx.toastError(err, '更新模型分配失败');
+      } finally { button.disabled = false; }
+    } },
+  });
+  return button;
+}
+
+function agyContextButton(ctx, model, client, active) {
+  const { el } = ctx;
   const modelKey = model.orderKey || `${model.providerId}::${model.modelId}`;
   const tokens = ctx.state.status?.antigravity?.modelContextWindows?.[modelKey];
   const title = '上下文窗口：' + (tokens == null ? '默认' : `${tokens.toLocaleString()} Token`);
   return el('button', {
-    class: `btn btn-icon model-context${tokens == null ? '' : ' btn-accent'}`,
-    type: 'button', title, attrs: { 'aria-label': `设置上下文窗口 ${model.label || model.modelId}` },
+    class: `btn btn-xs model-context ${tokens == null ? 'btn-ghost' : 'btn-accent'}`,
+    type: 'button', disabled: !active, title, attrs: { 'aria-label': `设置上下文窗口 ${model.label || model.modelId}` },
     on: { click: () => {
       const input = el('input', {
         class: 'input mono', type: 'number', value: tokens == null ? '' : String(tokens),
@@ -205,7 +241,11 @@ function agyContextButton(ctx, model, client) {
           clientButton(ctx, '保存窗口', async () => {
             if (input.validity?.badInput) throw new Error('请输入整数 Token');
             const value = input.value.trim();
-            const next = await ctx.api.setAgyContextWindow({ client, modelKey, windowTokens: value ? Number(value) : null });
+            const windowTokens = value ? Number(value) : null;
+            if (windowTokens !== null && (!Number.isSafeInteger(windowTokens) || windowTokens < 100_000 || windowTokens > 10_000_000)) {
+              throw new Error('上下文窗口须为 100,000–10,000,000 Token 的整数');
+            }
+            const next = await ctx.api.setAgyContextWindow({ client, modelKey, windowTokens });
             ctx.state.status = next;
             ctx.closeModal();
             ctx.renderCurrent?.(true, { preserveScrollTop: true });
@@ -214,22 +254,12 @@ function agyContextButton(ctx, model, client) {
         ]),
       ]));
     } },
-  }, [icon('box', 14)]);
+  }, [el('span', { text: tokens == null ? '默认窗口' : compactWindow(tokens) })]);
 }
 
-function modelSwitch(ctx, model) {
-  const { el } = ctx;
-  const available = model.providerEnabled !== false && model.hidden !== true;
-  const on = model.enabled && available;
-  return el('button', {
-    class: 'model-switch switch-table',
-    type: 'button',
-    role: 'switch',
-    disabled: viewState.busy || !available ? true : null,
-    title: available ? (on ? '全局停用模型' : '全局启用模型') : '请先启用提供商',
-    attrs: { 'aria-checked': on ? 'true' : 'false', 'aria-label': (on ? '停用' : '启用') + ' ' + (model.label || model.modelId) },
-    on: { click: () => void toggleModel(ctx, model, !on) },
-  });
+function compactWindow(tokens) {
+  const million = tokens >= 1_000_000;
+  return new Intl.NumberFormat('en', { maximumSignificantDigits: 3 }).format(tokens / (million ? 1_000_000 : 1_000)) + (million ? 'M' : 'K');
 }
 
 function dragHandle(ctx, row, filtered, models, index) {
@@ -300,7 +330,7 @@ function confirmDeleteModel(ctx, model) {
     lastEnabled && inject.enabled
       ? '这是最后一个启用模型：删除后没有模型可注入，ChatGPT 会还原成官方模型。'
       : '',
-    '删除后如果想恢复，需要在「提供商管理」里重新添加这个模型 ID。',
+    '删除后如果想恢复，需要在「提供商」页重新添加这个模型 ID。',
   ].filter(Boolean);
   if (model.remote) {
     details.splice(0, details.length,
@@ -706,50 +736,6 @@ function animateRowsToFinalPosition(rowsBox, firstRects, movedRows) {
   };
   if (typeof raf === 'function') raf(play);
   else play();
-}
-
-// ============ 动作 ============
-async function toggleModel(ctx, model, enabled) {
-  if (viewState.busy || !model.orderKey) return;
-  viewState.busy = true;
-  try {
-    const status = model.remote
-      ? await ctx.api.setRemoteModelEnabled({ providerId: model.providerId, modelId: model.modelId, enabled })
-      : await ctx.api.setModelEnabled({ providerId: model.providerId, modelId: model.modelId, enabled });
-    ctx.state.status = status;
-    markRelaunchIfInjected(ctx);
-    ctx.toast((enabled ? '已启用' : '已停用') + '模型「' + (model.label || model.modelId) + '」', 'ok');
-  } catch (err) {
-    ctx.toastError(err, '修改模型状态失败');
-  } finally {
-    viewState.busy = false;
-    await ctx.reload('models');
-  }
-}
-
-async function setDefaultModel(ctx, clientId, slug) {
-  if (!slug || viewState.busy) return;
-  viewState.busy = true;
-  try {
-    const status = await ctx.api.setClientDefaultModel({ client: clientId, model: slug });
-    if (status && typeof status === 'object') {
-      ctx.state.status = status;
-      if (status.inject) ctx.state.inject = { ...(ctx.state.inject || {}), ...status.inject };
-    }
-    const applied = clientId === 'codex' ? status?.inject?.defaultModel : status?.[clientId]?.defaultModel;
-    if (applied === slug) {
-      if (clientId === 'codex') markRelaunchIfInjected(ctx);
-      const model = (ctx.state.models || []).find((m) => m.slug === slug);
-      ctx.toast(`默认模型已设为「${model?.label || slug}」`, 'ok');
-    } else {
-      ctx.toast('默认模型未更改，请刷新后重试', 'warn');
-    }
-  } catch (err) {
-    ctx.toastError(err, '设置默认模型失败');
-  } finally {
-    viewState.busy = false;
-    await ctx.reload('models', { preserveScrollTop: true });
-  }
 }
 
 /** 模型状态、排序或默认值变化会影响已写入的客户端目录。 */

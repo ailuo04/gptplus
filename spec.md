@@ -107,10 +107,8 @@ C:\ailuo_own\gpt++\
       store.js                 <- 用户配置读写 ~/.gptplus/config.json（A 负责）
       catalog.js               <- 生成 model_catalog_json（A 负责）
       codex-config.js          <- 读写 ~/.codex/config.toml（A 负责）
-      codex-cli.js             <- Codex CLI 定位（微信连接共用）
+      codex-cli.js             <- Codex CLI 定位
       codex-app-server.js      <- Codex app-server JSON-RPC 客户端
-      weixin-connect.js        <- 微信 iLink 长轮询 / 二维码 / 会话映射
-      task-monitor.js          <- ChatGPT 任务监听与 5 分钟进度通知
       provider-client.js       <- 拉取 /models、连通性测试（A 负责）
       log-store.js             <- 网关日志 JSONL 持久化 + 启动回放（使用量页数据源）
       context.js               <- createContext() 组装所有模块（Lead 负责）
@@ -126,15 +124,22 @@ C:\ailuo_own\gpt++\
       index.html
       styles.css               <- C 负责
       app.js                   <- 主控制器/路由（C 负责）
-      views/providers.js       <- 提供商 CRUD（C 负责）
-      views/models.js          <- 模型列表/选择/测试（C 负责）
+      views/providers.js       <- 独立提供商资源池、凭据操作与配置传输
+      views/models.js          <- 三客户端共用的模型分配、默认值与全局排序
       views/usage.js           <- 使用量统计（C 负责）
-      views/weixin.js          <- 微信连接独立页（C 负责）
-      views/settings.js        <- 网关开关、注入开关、端口（C 负责）
+      views/settings.js        <- 网关、网络、自启动、主题、对等共享与更新
   tools/                       <- 逆向/验证脚本（Lead 负责）
   research/                    <- 桌面端机制调研报告
   scripts/
 ```
+
+### 3.1 渲染层路由与交互
+
+主路由按顺序为「总览」「提供商」「客户端」「使用量」「插件」；「设置」与两步确认的 ChatGPT 重启操作位于侧栏底部。状态栏显示提供商 → 网关 → 已接通客户端，以及主题、版本和日志。客户端子页 `codex`、`antigravity`、`orca` 使用可按方向键切换的页签；默认 Codex，使用本地界面偏好记录最后一次选择。
+
+独立提供商页集中提供 API Key 掩码、显隐和复制，分发胶囊通过 `setProviderClients` 保存；全窗口拖入加密备份仍打开导入预览。客户端页不嵌套提供商卡片，按运行控制、模型池、本机参数与目录分段。模型行仅显示当前客户端的启用开关，通过 `setModelClients` 接入（同时启用模型）或移出，不会启用已停用的提供商。全局模型启停在提供商页管理（本地用编辑表单，远端用共享模型分组）；客户端模型行保留影响全部分配的删除入口。搜索和仅当前端已启用的过滤不修改配置。默认选择即提交（Codex 用 `setInject`，其它用 `setClientDefaultModel`）；未过滤时拖拽提交全局模型顺序。Antigravity 与 Orca 的 agy 通道共用每个模型的上下文窗口。
+
+三个内置插件：自定义生图、ChatGPT 用量信息栏、语音输入。设置页统一承载网关、代理、自启动、主题、对等共享、更新与数据位置；使用量保留过滤、53 周热力图和请求明细。渲染层只通过现有 preload API 读写数据；所有外部文本经 `textContent` 或属性写入。
 
 ## 4. 用户数据（磁盘契约）
 
@@ -342,6 +347,10 @@ window.gptplus = {
   openCodexFolder(): Promise<{ ok: boolean; error?: string }>;
   openCodexConfig(): Promise<{ ok: boolean; error?: string }>;  // 用系统默认编辑器打开 config.toml
 
+  getAgyStatus(): Promise<{ configDir: string; installed: boolean; executable?: string; version?: string|null; running?: boolean; error?: string }>;
+  openAgyFolder(): Promise<{ ok: boolean; path: string; error?: string }>;  // 优先 ~/.gemini/antigravity-cli
+  setAgyContextWindow(patch: { client?: 'antigravity'|'orca'; modelKey: string; windowTokens: number|null }): Promise<Status>;
+
   onStatus(cb: (s: Status) => void): () => void;        // 返回取消订阅函数
   onLog(cb: (entry: LogEntry) => void): () => void;
 };
@@ -446,189 +455,6 @@ createGateway({ store, paths, log }) => {
 | 渲染层（UI/CSS/交互） | `src/renderer/**` | C |
 
 禁止改动范围外文件；跨模块问题通过消息沟通，不改别人的文件。
-
-## 10. 微信连接（iLink + Codex app-server）
-
-目标：用个人微信通过微信官方 iLink Bot API 连接本机 Codex；
-每个微信联系人映射到一个独立的 Codex 会话（app-server thread），
-在微信里发消息即可让 Codex 在该联系人的会话里执行并回复。
-
-### 10.1 配置（`config.json` 的 `weixin` 块）
-
-```json
-{
-  "weixin": {
-    "enabled": false,                         // 连接是否应在启动时自动恢复
-    "baseUrl": "https://ilinkai.weixin.qq.com",// iLink 网关
-    "token": "",                              // 登录凭据（Bearer token，扫码后自动写入）
-    "accountId": "",                          // 机器人账号，形如 xxx@im.bot
-    "allowFrom": "",                          // 允许的微信用户 ID；空/`*` 允许全部，逗号分隔
-    "routeTag": "",                           // SKRouteTag，仅网关要求时填写
-    "workDir": "",                            // 工作目录；空 = 当前用户主目录
-    "model": "",                              // 留空使用 Codex 当前默认模型
-    "sandbox": "read-only",                   // read-only | workspace-write | danger-full-access
-    "codexPath": ""                           // 留空自动查找独立 Codex CLI
-  }
-}
-```
-
-所有键可缺省，`normalizeWeixin` 负责清洗。首次升级时会把旧 `qqbot.workspaceDir`
-与 `qqbot.codexPath` 迁移到 `weixin`，其它 QQ 配置直接丢弃。凭据与 `gateway.token`
-一样明文落盘（仅当前用户可读的 `~/.gptplus`）。
-
-### 10.2 模块划分
-
-- `src/core/weixin-connect.js`：iLink 客户端、二维码登录、长轮询、消息过滤/去重、
-  状态文件、每联系人 thread 映射、回复分片与失败回复。
-- `src/core/codex-app-server.js`：Codex app-server 的最小 JSON-RPC 客户端
-  （`initialize` → `thread/resume|start` → `turn/start`）。
-- `src/core/codex-cli.js`：CLI 定位：显式配置 > npm 全局独立 CLI > PATH >
-  桌面版托管 CLI > ChatGPT 内置。优先独立 CLI，避免桌面版把 app-server
-  转交给运行中的 ChatGPT 进程导致「停止连接」无法结束服务。
-- `src/core/task-monitor.js`：观察网关上的 ChatGPT 桌面端轮次，产生开始、
-  5 分钟进度、完成/失败/结束事件；微信来源请求由网关过滤。
-
-### 10.3 iLink 协议
-
-- `GET  ilink/bot/get_bot_qrcode?bot_type=3`：获取登录二维码
-  （`qrcode` + `qrcode_img_content`）。
-- `GET  ilink/bot/get_qrcode_status?qrcode=...`：轮询扫码状态
-  （`wait / scaned / confirmed / expired`）；请求带
-  `iLink-App-ClientVersion: 1`，成功时返回 `bot_token / ilink_bot_id /
-  baseurl / ilink_user_id`。
-- `POST ilink/bot/getupdates`：长轮询，body 为
-  `{ get_updates_buf, base_info: { channel_version } }`；响应携带
-  `msgs / get_updates_buf / longpolling_timeout_ms`。
-- `POST ilink/bot/sendmessage`：回复，`msg` 必须带 `to_user_id`、
-  `client_id`、`message_type=2`、`message_state=2`、`item_list` 与
-  **入站消息里的 `context_token`**；文本按 3800 字符分片，片间 100ms。
-- 图片入站：`item_list[].type=2` 的 `image_item.media.encrypt_query_param`
-  + `aes_key`（或 `image_item.aeskey` hex）→ CDN
-  `novac2c.cdn.weixin.qq.com/c2c/download`，AES-128-ECB 解密；
-  支持最多 4 张、单张 5MB。
-- 图片出站：`POST ilink/bot/getuploadurl`（`filekey/media_type=1/to_user_id/
-  rawsize/rawfilemd5/filesize/aeskey`）→ 响应优先使用 `upload_full_url`
-  （兼容旧 `upload_param`）→ CDN `c2c/upload` 加密上传，
-  取响应头 `x-encrypted-param` → `sendmessage` 的 `image_item`；
-  `aeskey` 传 hex，`media.aes_key` 传 base64(hex ASCII)，`mid_size` 为
-  填充后的密文大小。单张上限 10MB。
-- 请求头：`Authorization: Bearer <token>`、
-  `AuthorizationType: ilink_bot_token`、随机 `X-WECHAT-UIN`；
-  配置了 `routeTag` 时带 `skroutetag`。
-- 状态文件：`~/.gptplus/weixin-connect-state-<account>.json`（无账号时
-  `weixin-connect-state.json`），保存 `getUpdatesBuf`、`threadIds`、
-  `contextTokens` 与最多 512 条 `processedMessageKeys`；原子替换写入。
-- 收消息只处理 `message_type=1 && message_state=2` 且发送者在
-  `allowFrom` 内的文本/语音转写；超过 5 分钟的消息和已处理消息跳过。
-  缺少 `context_token` 的消息只更新状态、不回复。
-
-### 10.4 扫码登录
-
-渲染层点「扫码登录 / 重新登录」→ IPC `weixin:qr:start` 获取二维码，
-主进程用 `qr-code.js` 转 PNG data URL；弹窗每 1.5 秒调用
-`weixin:qr:status` 轮询。确认后自动写入 `token / accountId / baseUrl /
-routeTag`，并在 `allowFrom` 为空时填入 `ilink_user_id`；界面刷新为已登录。
-
-### 10.5 微信指令
-
-整条消息精确匹配时拦截（也接受 `帮助。`、`/help` 这类写法），不会进入 Codex：
-
-- `帮助` / `指令` / `菜单` / `help` / `?` → 返回指令列表。
-- `新对话` / `新会话` / `清空上下文` / `重置` / `new` / `reset` / `clear` →
-  删除当前联系人的 `threadIds` 映射并回复确认；下一条消息新建 thread。
-- `状态` / `status` / `当前会话` → 返回连接状态、账号、联系人、工作目录、
-  当前模型、沙箱、会话 id 与已处理消息数。
-
-正常提问（例如「帮助我改代码」「新对话 然后画图」）不会命中指令。
-指令不启动 app-server，也不消耗模型调用；由于消息按顺序处理，当前 Codex
-任务结束后才会执行排队中的指令。
-
-### 10.6 ChatGPT 任务通知
-
-- 新增 `src/core/task-monitor.js`，只观察经过本地网关、且不是微信来源的
-  `/v1/responses` 轮次（ChatGPT 桌面端任务）。
-- 新任务首个请求 → 立即发「▶️ ChatGPT 任务开始」；同一个 turnKey 的工具轮
-  只累加轮次，不重复开始。
-- 运行中每 5 分钟发一次「⏳ ChatGPT 任务进行中」（按任务启动时间计算）；
-  任务完成、停止或失败收口后从运行表移除，不再发 5 分钟进度。
-- 最终响应不含工具调用 → 立即「✅ ChatGPT 任务完成」，附带短结果；
-  客户端中断（HTTP 499）→ 立即「🛑 已停止」；失败先等待客户端重试，
-  5 分钟无重试才收口为失败；20 分钟无请求收口为「💤 已结束」。
-- 微信 app-server 启动时追加
-  `-c model_providers.gptplus.http_headers.X-Gptplus-Source=weixin`，
-  网关同时用 `originator: gptplus-weixin` 兜底识别，避免微信自己的对话
-  被当成 ChatGPT 任务反复通知。
-- 通知通过 iLink `sendmessage` 直接发给微信联系人：优先 `allowFrom` 中第一个
-  已有 `context_token` 的联系人；`allowFrom` 为空时用最近联系人。通知不写入
-  任何 Codex thread、不增加 `processedMessages`、不进入 Codex 上下文。
-- 只有走 gpt++ 本地网关的 ChatGPT 任务可被观察；直接使用官方模型或其它
-  不经网关的请求不会产生任务通知。
-
-### 10.7 Codex 会话
-
-- 启动连接时要求 token 与存在的工作目录；`enabled` 置 true 后开始长轮询。
-- 收到某联系人消息：
-  1. 提取文本/语音转写和图片；图片保存到
-     `~/.gptplus/weixin-media/`，以 `file://` URL 随文本作为
-     app-server 的 `input[] = [{type:'text'}, {type:'image'}]` 发送；
-  2. 按 `from_user_id` 从状态文件取已保存的 thread id；
-  3. 调 app-server `thread/resume`；失败则删除映射并 `thread/start`；
-  4. `turn/start` 发送文本/图片（`approvalPolicy: never`，可选 sandbox/model）；
-  5. 收集 `item/completed` 的 `agentMessage` 文本，`turn/completed`
-     或 `thread/status/changed(idle)` 收口；
-  6. 回复末尾追加 `模型 · ctx NN%` 与压缩后的工作目录；
-  7. 模型没有返回文字时回复「Codex 已完成处理，但没有返回文字内容。」。
-- 图片交给模型前，网关对 `x-gptplus-source: weixin` 请求把
-  `weixin-media/` 内白名单中的 `file://` 图片转成 data URL 再转发上游；
-  目录外文件不读取（防止本机任意文件被发送）。
-- 回合结束后扫描工作目录（深度/条目/目录黑名单限制），把本次新写入或修改的
-  图片（png/jpg/jpeg/webp/gif/bmp，最多 3 张、单张 10MB）上传 iLink 并发回
-  微信；只回传工作目录内的图片，需要沙箱可写。
-- 图片会作为用户消息进入该联系人的 Codex 上下文；「帮助」「状态」等指令
-  仍然不进入上下文。
-- app-server 的审批/用户输入/工具调用请求统一拒绝（`decline` / 空答案 /
-  `tool not available on this client`），避免微信侧无人确认而卡住。
-- 单轮超时 600 秒；连接停止时会结束 app-server 进程树。
-- 失败时给联系人回复首行原因（隐藏用户目录、截断 160 字），状态改为
-  `retrying`，下一条消息会重新拉起 app-server。
-- 状态字段：`state`（stopped/starting/running/retrying/stopping/error）、
-  `message`、`accountId`、`lastPeerId`、`lastMessageAtMs`、
-  `processedMessages`、`hasToken`。
-
-### 10.8 IPC / preload
-
-```js
-getWeixin(): Promise<{ ...weixinConfig, status }>;
-getWeixinStatus(): Promise<WeixinStatus>;
-setWeixin(patch): Promise<{ ...weixinConfig, status }>;
-startWeixin(): Promise<{ ok, error?, status }>;
-stopWeixin(): Promise<{ ok, status }>;
-startWeixinQr(patch): Promise<{ qrStatus, qrContent, qrImage, accountId, linkedUserId, hasToken }>;
-getWeixinQrStatus(): Promise<同上>;
-pickWeixinWorkDir(): Promise<string|null>;
-pickWeixinCodex(): Promise<string|null>;
-detectWeixinCodex(): Promise<{ path, source }>;
-openWeixinLink(url): Promise<true>;
-onWeixinStatus(cb): () => void;   // 事件 gptplus:weixin:status
-```
-
-- 保存时会校验 baseUrl 为 http(s)、sandbox 枚举；`enabled` 仅由启动/停止控制。
-- 应用启动时若 `weixin.enabled && token`，主进程自动调用 `autoStart()`；
-  退出时 `shutdown()` 停止长轮询与 app-server，但不改写 `enabled`。
-- 渲染层不发起任何网络请求；二维码、状态与文件选择全部经 IPC。
-
-### 10.9 安全与边界
-
-- 只处理 `allowFrom` 白名单联系人的消息；白名单为空表示允许全部（与
-  Codex++ 一致），界面已明确提示。
-- 微信连接不使用网关的 `/onebot/event`，也不需要公网或额外端口。
-- 图片内联只接受微信来源请求、只读取 `~/.gptplus/weixin-media/` 内的普通文件，
-  拒绝符号链接、目录、超大文件和其它本地路径。
-- 图片回传只扫描设置的工作目录，跳过 `.git`、`node_modules`、`.gptplus` 等
-  目录，不读取系统目录或用户主目录中的无关图片。
-- 微信凭据、状态文件与 Codex 配置都只保存在当前用户的 `~/.gptplus` /
-  `~/.codex`，不写入安装包或日志（日志只记状态与错误原因）。
-
 
 ## 10. 自定义生图插件（2026-11-04）
 

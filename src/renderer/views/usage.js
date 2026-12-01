@@ -263,10 +263,14 @@ function buildTrend(el, rows, aggregatedRows = null) {
   const seenMonths = new Set();
   for (let weekIndex = 0; weekIndex < weeks.length; weekIndex += 1) {
     for (const day of weeks[weekIndex]) {
+      if (day.isFuture) continue;
       const monthKey = `${day.date.getFullYear()}-${day.date.getMonth()}`;
       if (seenMonths.has(monthKey)) continue;
       seenMonths.add(monthKey);
-      monthMarkers.push({ weekIndex, label: `${day.date.getMonth() + 1}月` });
+      const marker = { weekIndex, label: `${day.date.getMonth() + 1}月` };
+      // The short opening week may straddle two months; keep one label per column.
+      if (monthMarkers.at(-1)?.weekIndex === weekIndex) monthMarkers[monthMarkers.length - 1] = marker;
+      else monthMarkers.push(marker);
     }
   }
 
@@ -286,7 +290,7 @@ function buildTrend(el, rows, aggregatedRows = null) {
     tooltip.classList.add('is-hiding');
     hideTimer = typeof window !== 'undefined' ? window.setTimeout?.(() => {
       tooltip.classList.remove('is-visible', 'is-hiding');
-    }, 240) || 0 : 0;
+    }, 150) || 0 : 0;
   }
 
   function showTooltip(cell) {
@@ -516,7 +520,7 @@ export function renderUsage(root, ctx, actions) {
     onChange: (value) => { viewState.display = value; ctx.renderCurrent(true); },
   });
   const source = createSelectPicker(ctx, {
-    className: 'usage-range', value: viewState.client, ariaLabel: '客户端来源',
+    className: 'usage-source', value: viewState.client, ariaLabel: '客户端来源',
     options: [{ value: 'all', label: '全部来源' }, ...Object.entries(SOURCES).map(([value, label]) => ({ value, label }))],
     onChange: (value) => { viewState.client = value; ctx.renderCurrent(true); },
   });

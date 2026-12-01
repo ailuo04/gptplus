@@ -32,6 +32,39 @@ test('TOML validates malformed and duplicate keys and parses MCP tables', () => 
   assert.equal(validateConfig('toml', '[mcp_servers.example]\ncommand="node"').mcp_servers.example.command, 'node');
 });
 
+test('AGY status reports the preferred config directory even when the CLI is not installed', async (t) => {
+  const { createAntigravityCli } = require('../src/core/antigravity-cli.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-agy-status-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const status = await createAntigravityCli({ clientHome: home, resolve: () => null }).status();
+  assert.equal(status.installed, false);
+  assert.equal(status.configDir, path.join(home, '.gemini', 'antigravity-cli'));
+  assert.equal(fs.existsSync(status.configDir), false, 'status must not create the directory');
+});
+
+test('AGY open folder prefers its config directory, falls back to .gemini, and creates the preferred directory when both are absent', async (t) => {
+  const { registerIpc } = require('../src/core/ipc.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-agy-folder-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const gemini = path.join(home, '.gemini');
+  const preferred = path.join(gemini, 'antigravity-cli');
+  const handlers = new Map();
+  const opened = [];
+  let error = '';
+  registerIpc({ ipcMain: { handle: (key, fn) => handlers.set(key, fn) },
+    ctx: { clientHome: home, onLogEvent() {} },
+    shell: { openPath: async (dir) => { opened.push(dir); assert.equal(fs.statSync(dir).isDirectory(), true); return error; } } });
+  const open = handlers.get('gptplus:client:agy-open-folder');
+  fs.mkdirSync(gemini);
+  assert.deepEqual(await open(), { ok: true, path: gemini });
+  assert.equal(fs.existsSync(preferred), false);
+  fs.rmdirSync(gemini);
+  assert.deepEqual(await open(), { ok: true, path: preferred });
+  error = 'Unable to open';
+  assert.deepEqual(await open(), { ok: false, path: preferred, error });
+  assert.deepEqual(opened, [gemini, preferred, preferred]);
+});
+
 test('AGY gateway environment is child-only and Orca uses its own route', () => {
   const { gatewayEnvironment } = require('../src/core/antigravity-cli.js');
   const gateway = { getState: () => ({ running: true, url: 'http://127.0.0.1:18120' }), authHeaders: () => ({ Authorization: 'Bearer local-key' }) };
@@ -80,9 +113,9 @@ test('the sidebar groups all client views under a single entry', () => {
   const html = fs.readFileSync(path.join(__dirname, '../src/renderer/index.html'), 'utf8');
   const nav = html.match(/<nav\b[^>]*>[\s\S]*?<\/nav>/)[0];
   assert.equal([...nav.matchAll(/data-view="clients"/g)].length, 1);
-  assert.doesNotMatch(nav, /data-view="(?:providers|models|codex|antigravity|orca)"/);
+  assert.doesNotMatch(nav, /data-view="(?:models|codex|antigravity|orca)"/);
   const routes = [...nav.matchAll(/data-view="([^"]+)"/g)].map((match) => match[1]);
-  assert.equal(routes[routes.indexOf('home') + 1], 'clients');
+  assert.deepEqual(routes, ['home', 'providers', 'clients', 'usage', 'plugins']);
 });
 
 test('client paths enforce independent switches, authentication and enabled models; final logs preserve client labels', async (t) => {
@@ -146,25 +179,6 @@ test('snapshots cannot restore or save across equal-content workspace files', (t
   assert.equal(first.list().length, 2);
 });
 
-test('MCP migration only adds compatible servers, preserves the target, and captures its original snapshot', (t) => {
-  const { createConfigFiles } = require('../src/core/client-config-files.js');
-  const { createClientConfig } = require('../src/core/client-config.js');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-mcp-merge-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const files = createConfigFiles(path.join(root, 'backups'));
-  const codexFile = files.file('codex', path.join(root, 'config.toml'), 'toml');
-  codexFile.save('[mcp_servers.new]\ncommand="node"\nargs=["example.js"]\n[mcp_servers.old]\ncommand="other"\n[mcp_servers.private]\ncommand="node"\nenv={ TOKEN="secret" }\n', codexFile.read().revision);
-  const config = createClientConfig({ files, codexFile, home: root });
-  const target = config.document('mcp_config.json');
-  const initial = '{"mcpServers":{"old":{"command":"saved"}},"unrelated":true}';
-  const saved = target.save(initial, target.read().revision);
-  const result = config.syncMcp(null, saved.revision);
-  assert.equal(result.added, 1);
-  assert.deepEqual(result.skipped, ['old', 'private']);
-  assert.deepEqual(JSON.parse(result.text), { mcpServers: { old: { command: 'saved' }, new: { command: 'node', args: ['example.js'] } }, unrelated: true });
-  assert.equal(target.restore(result.backups[0].id, result.revision).text, initial);
-});
-
 test('per-client provider/model scoping isolates Codex catalog, /v1, /antigravity, /orca and per-client defaultModel', async (t) => {
   const { createStore } = require('../src/core/store.js');
   const { createCatalog } = require('../src/core/catalog.js');
@@ -177,7 +191,7 @@ test('per-client provider/model scoping isolates Codex catalog, /v1, /antigravit
   store.update((cfg) => {
     cfg.gateway.token = 'test-scope-token';
     cfg.antigravity = { enabled: true, defaultModel: 'Shared__agy-pref' };
-    cfg.orca = { enabled: true, defaultModel: 'Orca专供__orca-only', defaultAgent: 'codex' };
+    cfg.orca = { enabled: true, defaultModel: 'Orca专供__orca-only' };
     cfg.providers = [
       {
         id: 'p_codex',
@@ -413,7 +427,6 @@ test('provider scope IPC saves once and rewrites the Codex catalog only when its
           fs.renameSync = rename;
         }
       } finally {
-        ctx.taskMonitor.stop();
         ctx.remoteSync.stop();
         ctx.balanceRuntime.stop();
       }
