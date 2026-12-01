@@ -579,7 +579,40 @@ test('Antigravity auto-compact setting persists and only changes the next direct
   assert.equal(Object.keys(launches[2]).some((key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'), false);
 });
 
-test('Antigravity and Orca negotiate shared per-model windows without changing ordinary catalogs', async (t) => {
+test('Antigravity migrates only a nonempty unanimous set of valid legacy windows', () => {
+  const { normalizeConfig } = require('../src/core/store.js');
+  for (const [legacy, expected] of [
+    [{ 'p::one': 400000 }, 400000],
+    [{ 'p::one': 400000, 'p::two': 400000, 'p::invalid': '500000' }, 400000],
+    [{ 'p::one': 400000, 'p::two': 500000 }, null],
+    [{ 'p::invalid': 99999 }, null],
+    [{}, null],
+    [undefined, null],
+  ]) {
+    const cfg = normalizeConfig({ antigravity: { modelContextWindows: legacy }, orca: { modelContextWindows: legacy } });
+    assert.equal(cfg.antigravity.contextWindow, expected);
+    assert.equal(cfg.orca.contextWindow, null, 'never migrate the shared legacy value to Orca');
+    assert.equal(Object.hasOwn(cfg.antigravity, 'modelContextWindows'), false);
+  }
+  for (const [raw, expected] of [[100000, 100000], [10000000, 10000000], [null, null], ['400000', null], [10000001, null]]) {
+    const cfg = normalizeConfig({
+      antigravity: { contextWindow: raw, modelContextWindows: { 'p::one': 500000 } },
+      orca: { contextWindow: raw },
+    });
+    assert.equal(cfg.antigravity.contextWindow, expected, 'an explicitly set value must take precedence over legacy data');
+    assert.equal(cfg.orca.contextWindow, expected);
+  }
+});
+
+test('AGY catalog accepts valid client limits even when no models are assigned', () => {
+  const { buildAgyCatalog } = require('../src/core/antigravity-models.js');
+  assert.deepEqual(buildAgyCatalog([], 100000), { models: [] });
+  for (const invalid of [null, undefined, NaN, 99999, 10000001, '400000', 400000.5]) {
+    assert.equal(buildAgyCatalog([{ slug: 'demo' }], invalid), null);
+  }
+});
+
+test('Antigravity and Orca negotiate independent overall windows without changing ordinary catalogs', async (t) => {
   const { createStore } = require('../src/core/store.js');
   const { registerClientIpc } = require('../src/core/client-ipc.js');
   const { createGateway } = require('../src/core/gateway/server.js');
@@ -587,7 +620,11 @@ test('Antigravity and Orca negotiate shared per-model windows without changing o
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gptplus-agy-context-'));
   const configPath = path.join(root, 'config.json');
   const store = createStore({ configPath });
+  const gateway = createGateway({ store });
+  t.after(async () => { await gateway.stop(); fs.rmSync(root, { recursive: true, force: true }); });
+  const modelLimits = { contextWindow: 800000, autoCompactTokenLimit: 600000 };
   store.update((cfg) => {
+    cfg.modelLimits = modelLimits;
     cfg.antigravity.enabled = true;
     cfg.antigravity.defaultModel = 'Demo__vendor/wide';
     cfg.antigravity.autoCompactThreshold = '80%';
@@ -597,66 +634,79 @@ test('Antigravity and Orca negotiate shared per-model windows without changing o
       { id: 'orca-only', clients: ['orca'] }, { id: 'agy-only', clients: ['antigravity'] },
     ] }];
   });
-  const gateway = createGateway({ store });
-  t.after(async () => { await gateway.stop(); fs.rmSync(root, { recursive: true, force: true }); });
   const { url } = await gateway.start({ port: 0 });
   const auth = gateway.authHeaders();
   const launches = [];
   const antigravity = createAntigravityCli({ gateway, env: { AGY_LLM_GATEWAY_HEADERS: 'X-Old: 1' }, resolve: () => 'agy.exe',
     run: async (_exe, _args, options) => { launches.push(options.env); return { stdout: '1234' }; } });
   const handlers = new Map();
-  const models = [{ orderKey: 'p_demo::vendor/wide', assignedClients: ['antigravity', 'orca'] },
-    { orderKey: 'p_demo::orca-only', assignedClients: ['orca'] }];
-  registerClientIpc({ handle: (key, fn) => handlers.set(key, fn), ctx: { store, antigravity, models: () => models },
-    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) }, publish: () => store.get().antigravity });
-  const key = 'p_demo::vendor/wide';
-  const save = (windowTokens, modelKey = key, client) => handlers.get('gptplus:client:agy-context-window')({ modelKey, windowTokens, client });
-  assert.deepEqual(save(400000).modelContextWindows, { [key]: 400000 });
-  assert.deepEqual(createStore({ configPath }).get().antigravity.modelContextWindows, { [key]: 400000 });
-  for (const bad of [NaN, 400000.5, '400000', 0, 99999, 10000001]) assert.throws(() => save(bad), /上下文窗口/);
-  assert.throws(() => save(300000, 'p_demo::orca-only'), /Antigravity/);
-  assert.throws(() => save(300000, key, 'codex'), /客户端/);
+  registerClientIpc({ handle: (key, fn) => handlers.set(key, fn), ctx: { store, antigravity },
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [root] }) },
+    publish: () => store.get() });
+  const save = handlers.get('gptplus:client:agy-context-window');
+  let saved = save({ windowTokens: 400000 });
+  assert.equal(saved.antigravity.contextWindow, 400000);
+  assert.equal(saved.orca.contextWindow, null);
+  saved = save({ client: 'orca', windowTokens: 500000 });
+  assert.equal(saved.orca.contextWindow, 500000);
+  assert.equal(saved.antigravity.contextWindow, 400000);
+  const persisted = createStore({ configPath }).get();
+  assert.equal(persisted.antigravity.contextWindow, 400000);
+  assert.equal(persisted.orca.contextWindow, 500000);
+  assert.deepEqual(persisted.modelLimits, modelLimits);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(configPath, 'utf8')).antigravity, 'modelContextWindows'), false);
+  for (const client of ['antigravity', 'orca']) {
+    for (const windowTokens of [NaN, 400000.5, '400000', 0, 99999, 10000001]) {
+      assert.throws(() => save({ client, windowTokens }), /上下文窗口须为 100,000–10,000,000 Token 的整数/);
+    }
+  }
+  assert.throws(() => save({ client: 'codex', windowTokens: 300000 }), /不支持设置上下文窗口的客户端/);
 
   await handlers.get('gptplus:client:agy-launch')();
   assert.equal(launches[0].AGY_LLM_GATEWAY_HEADERS, 'X-Gptplus-Agy-Catalog: 1');
   assert.equal(launches[0].AGY_CLI_AUTO_COMPACT_OVERRIDE, '80%');
   const marker = { 'X-Gptplus-Agy-Catalog': '1' };
   const get = (route, headers) => fetch(new URL(route, url), { headers });
-  assert.equal((await get('/antigravity/v1/models', marker)).status, 401);
-  assert.equal((await get('/antigravity/v1/models', { ...auth, ...marker, Origin: 'https://example.invalid' })).status, 403);
-  const negotiated = await (await get('/antigravity/v1/models', { ...auth, ...marker })).json();
-  assert.deepEqual(negotiated.models, [
-    { name: 'models/Demo__vendor/wide', inputTokenLimit: 400000 },
-    { name: 'models/Demo__standard' },
-    { name: 'models/Demo__agy-only' },
-  ]);
-  assert.equal((await get('/orca/v1/models', marker)).status, 401);
-  assert.equal((await get('/orca/v1/models', { ...auth, ...marker, Origin: 'https://example.invalid' })).status, 403);
-  const getOrca = async () => (await get('/orca/v1/models', { ...auth, ...marker })).json();
-  assert.deepEqual((await getOrca()).models, [
-    { name: 'models/Demo__standard' },
-    { name: 'models/Demo__vendor/wide', inputTokenLimit: 400000 },
-    { name: 'models/Demo__orca-only' },
-  ]);
-  const orcaOnly = 'p_demo::orca-only';
-  assert.deepEqual(save(500000, key, 'orca').modelContextWindows, { [key]: 500000 });
-  assert.deepEqual(save(300000, orcaOnly, 'orca').modelContextWindows, { [key]: 500000, [orcaOnly]: 300000 });
-  assert.deepEqual(createStore({ configPath }).get().antigravity.modelContextWindows, { [key]: 500000, [orcaOnly]: 300000 });
-  assert.equal((await getOrca()).models.find((model) => model.name === 'models/Demo__orca-only')?.inputTokenLimit, 300000);
-  const updatedAgy = await (await get('/antigravity/v1/models', { ...auth, ...marker })).json();
-  assert.equal(updatedAgy.models.find((model) => model.name === 'models/Demo__vendor/wide')?.inputTokenLimit, 500000);
-  assert.equal(updatedAgy.models.some((model) => model.name === 'models/Demo__orca-only'), false);
-  for (const [route, headers] of [['/antigravity/v1/models', auth], ['/v1/models', { ...auth, ...marker }], ['/orca/v1/models', auth]]) {
-    const ordinary = await (await get(route, headers)).json();
+  const agyRoute = '/antigravity/v1/models';
+  const orcaRoute = '/orca/v1/models';
+  const agyIds = ['Demo__vendor/wide', 'Demo__standard', 'Demo__agy-only'];
+  const orcaIds = ['Demo__standard', 'Demo__vendor/wide', 'Demo__orca-only'];
+  for (const route of [agyRoute, orcaRoute]) {
+    assert.equal((await get(route, marker)).status, 401);
+    assert.equal((await get(route, { ...auth, ...marker, Origin: 'https://example.invalid' })).status, 403);
+  }
+  const assertCatalog = async (route, ids, inputTokenLimit) => {
+    const response = await get(route, { ...auth, ...marker });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { models: ids.map((id) => ({ name: `models/${id}`, inputTokenLimit })) });
+  };
+  const assertOrdinary = async (route, headers, ids) => {
+    const response = await get(route, headers);
+    assert.equal(response.status, 200);
+    const ordinary = await response.json();
     assert.equal(ordinary.object, 'list');
     assert.equal(ordinary.models, undefined);
-    assert.equal(ordinary.data.some((entry) => entry.id === 'Demo__vendor/wide'), true);
-  }
-  assert.deepEqual(save(null, orcaOnly, 'orca').modelContextWindows, { [key]: 500000 });
-  assert.deepEqual(save(null).modelContextWindows, {});
-  assert.equal((await (await get('/antigravity/v1/models', { ...auth, ...marker })).json()).object, 'list');
-  assert.equal((await getOrca()).object, 'list');
-  assert.equal(store.get().antigravity.autoCompactThreshold, '80%');
+    assert.ok(ordinary.data.every((entry) => entry.object === 'model' && !Object.hasOwn(entry, 'inputTokenLimit')));
+    if (ids) assert.deepEqual(ordinary.data.map((entry) => entry.id), ids);
+    else assert.ok(ordinary.data.some((entry) => entry.id === 'Demo__vendor/wide'));
+  };
+  await assertCatalog(agyRoute, agyIds, 400000);
+  await assertCatalog(orcaRoute, orcaIds, 500000);
+  await assertOrdinary(agyRoute, auth, agyIds);
+  await assertOrdinary(orcaRoute, auth, orcaIds);
+  await assertOrdinary(orcaRoute, { ...auth, 'X-Gptplus-Agy-Catalog': '0' }, orcaIds);
+  await assertOrdinary('/v1/models', { ...auth, ...marker });
+
+  assert.equal(save({ client: 'orca', windowTokens: null }).orca.contextWindow, null);
+  await assertOrdinary(orcaRoute, { ...auth, ...marker }, orcaIds);
+  await assertCatalog(agyRoute, agyIds, 400000);
+  assert.equal(save().antigravity.contextWindow, null, 'omitted arguments reset Antigravity to its default');
+  await assertOrdinary(agyRoute, { ...auth, ...marker }, agyIds);
+  const reset = createStore({ configPath }).get();
+  assert.equal(reset.antigravity.contextWindow, null);
+  assert.equal(reset.orca.contextWindow, null);
+  assert.equal(reset.antigravity.autoCompactThreshold, '80%');
+  assert.deepEqual(reset.modelLimits, modelLimits);
   store.update((cfg) => { cfg.antigravity.enabled = false; });
   await handlers.get('gptplus:client:agy-launch')();
   assert.equal(launches[1].AGY_LLM_GATEWAY_HEADERS, undefined);

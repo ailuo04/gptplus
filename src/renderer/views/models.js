@@ -25,7 +25,6 @@ const dragState = {
 export function renderModels(ctx, clientId, defaultModel = '') {
   if (dragState.row) cancelModelDrag();
   const { el, icon } = ctx;
-  const supportsAgyContext = clientId === 'antigravity' || clientId === 'orca';
   const clientName = CLIENT_NAMES[clientId];
   const activeForClient = (model) => model.enabled && model.providerEnabled !== false && !model.hidden && modelHasClient(model, clientId);
   const scoped = () => modelsForClient(ctx, clientId).filter(activeForClient);
@@ -84,7 +83,6 @@ export function renderModels(ctx, clientId, defaultModel = '') {
         ...[
           isDefault ? el('span', { class: 'chip chip-accent model-default-badge', text: '当前默认' })
             : active ? clientButton(ctx, '设为默认', () => save(m.slug), { size: 'btn-xs', className: 'model-make-default' }) : null,
-          supportsAgyContext ? agyContextButton(ctx, m, clientId, active) : null,
           el('div', { class: 'model-action-icons' }, [remoteLabelButton(ctx, m), deleteModelButton(ctx, m),
             dragHandle(ctx, filter.query || filter.onlyEnabled, visible.length, index, (event) => beginDrag(event, row))]),
         ].filter(Boolean),
@@ -217,57 +215,6 @@ function assignmentSwitch(ctx, model, target, active) {
     } },
   });
   return button;
-}
-
-function agyContextButton(ctx, model, client, active) {
-  const { el } = ctx;
-  const modelKey = model.orderKey || `${model.providerId}::${model.modelId}`;
-  const tokens = ctx.state.status?.antigravity?.modelContextWindows?.[modelKey];
-  const title = '上下文窗口：' + (tokens == null ? '默认' : `${tokens.toLocaleString()} Token`);
-  return el('button', {
-    class: `btn btn-xs model-context ${tokens == null ? 'btn-ghost' : 'btn-accent'}`,
-    type: 'button', disabled: !active, title, attrs: { 'aria-label': `设置上下文窗口 ${model.label || model.modelId}` },
-    on: { click: () => {
-      const input = el('input', {
-        class: 'input mono', type: 'number', value: tokens == null ? '' : String(tokens),
-        attrs: { 'aria-label': '上下文窗口 Token', min: '100000', max: '10000000', step: '1', placeholder: '留空使用默认值' },
-      });
-      ctx.openModal(el('section', {
-        class: 'modal', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '设置上下文窗口' },
-      }, [
-        el('div', { class: 'modal-head' }, [el('div', { class: 'grow' }, [
-          el('h2', { text: '设置上下文窗口' }),
-          el('div', { class: 'modal-sub', text: `${model.providerName} · ${model.label || model.modelId}` }),
-        ])]),
-        el('div', { class: 'modal-body' }, [
-          el('label', { class: 'client-field' }, [el('span', { text: '上下文窗口 Token' }), input]),
-          el('p', { class: 'hint', text: '填入 100,000–10,000,000 的整数且不要超过上游支持的容量。留空用默认值；Antigravity 和 Orca 中新启动的 agy 网关会话共用此值。' }),
-        ]),
-        el('div', { class: 'modal-foot' }, [
-          el('span', { class: 'right' }),
-          clientButton(ctx, '取消', () => ctx.closeModal()),
-          clientButton(ctx, '保存窗口', async () => {
-            if (input.validity?.badInput) throw new Error('请输入整数 Token');
-            const value = input.value.trim();
-            const windowTokens = value ? Number(value) : null;
-            if (windowTokens !== null && (!Number.isSafeInteger(windowTokens) || windowTokens < 100_000 || windowTokens > 10_000_000)) {
-              throw new Error('上下文窗口须为 100,000–10,000,000 Token 的整数');
-            }
-            const next = await ctx.api.setAgyContextWindow({ client, modelKey, windowTokens });
-            ctx.state.status = next;
-            ctx.closeModal();
-            ctx.renderCurrent?.(true, { preserveScrollTop: true });
-            ctx.toast('上下文窗口已保存', 'ok');
-          }, { tone: 'btn-accent', icon: 'check' }),
-        ]),
-      ]));
-    } },
-  }, [el('span', { text: tokens == null ? '默认窗口' : compactWindow(tokens) })]);
-}
-
-function compactWindow(tokens) {
-  const million = tokens >= 1_000_000;
-  return new Intl.NumberFormat('en', { maximumSignificantDigits: 3 }).format(tokens / (million ? 1_000_000 : 1_000)) + (million ? 'M' : 'K');
 }
 
 function dragHandle(ctx, filtered, count, index, beginDrag) {

@@ -1,44 +1,124 @@
 import { renderModels } from './models.js';
-import { clientButton, clientPanel, clientOverview, clientConfirm, clientPathBar, modelHasClient } from './client-ui.js';
+import {
+  clientButton,
+  clientPanel,
+  clientOverview,
+  clientConfirm,
+  clientPathBar,
+  modelHasClient,
+  formatContextBadge,
+  contextPresetChips,
+} from './client-ui.js';
+
+const CODEX_PRESETS = [
+  { label: '200K', value: 200_000 },
+  { label: '400K', value: 400_000 },
+  { label: '1M', value: 1_000_000 },
+  { label: '2M', value: 2_000_000 },
+];
 
 const viewState = { limitsDraft: null, limitsError: '', limitsBusy: false, restoreBusy: false, injectWarning: null };
 
-function modelSettings(ctx, { modelLimits, codex }) {
-  const { el, icon } = ctx;
+function contextSettingsPanel(ctx, modelLimits) {
+  const { el } = ctx;
   const needsRelaunch = !!ctx.state.relaunchNeeded;
-  if (!viewState.limitsDraft) viewState.limitsDraft = {
-    contextWindow: String(modelLimits.contextWindow ?? ''),
-    autoCompactTokenLimit: modelLimits.autoCompactTokenLimit == null ? '' : String(modelLimits.autoCompactTokenLimit),
-  };
+  const sourceKey = `${modelLimits.contextWindow ?? ''}|${modelLimits.autoCompactTokenLimit ?? ''}`;
+  if (!viewState.limitsDraft || (!viewState.limitsDraft.dirty && viewState.limitsDraft.sourceKey !== sourceKey)) {
+    viewState.limitsDraft = {
+      sourceKey,
+      dirty: false,
+      contextWindow: String(modelLimits.contextWindow ?? ''),
+      autoCompactTokenLimit: modelLimits.autoCompactTokenLimit == null ? '' : String(modelLimits.autoCompactTokenLimit),
+    };
+  }
   const draft = viewState.limitsDraft;
 
   const contextInput = el('input', {
     class: 'input mono',
     type: 'number',
     value: draft.contextWindow,
-    attrs: { min: '1024', max: '100000000', step: '1', 'aria-label': '上下文窗口 Token', style: 'width:150px' },
-    on: { input: (e) => { draft.contextWindow = e.target.value; viewState.limitsError = ''; } },
+    attrs: { min: '1024', max: '100000000', step: '1', 'aria-label': '上下文窗口 Token', style: 'width:138px' },
+    on: {
+      input: (e) => {
+        draft.contextWindow = e.target.value;
+        draft.dirty = true;
+        viewState.limitsError = '';
+      },
+    },
   });
 
   const compactInput = el('input', {
     class: 'input mono',
     type: 'number',
     value: draft.autoCompactTokenLimit,
-    attrs: { min: '1024', max: String(draft.contextWindow || 1_000_000), step: '1', placeholder: '留空 = 客户端默认', 'aria-label': '自动压缩阈值 Token', style: 'width:150px' },
-    on: { input: (e) => { draft.autoCompactTokenLimit = e.target.value; viewState.limitsError = ''; } },
+    attrs: {
+      min: '1024',
+      max: String(draft.contextWindow || 1_000_000),
+      step: '1',
+      placeholder: '留空 = 客户端默认',
+      'aria-label': '自动压缩阈值 Token',
+      style: 'width:146px',
+    },
+    on: {
+      input: (e) => {
+        draft.autoCompactTokenLimit = e.target.value;
+        draft.dirty = true;
+        viewState.limitsError = '';
+      },
+    },
   });
 
   const ratioText = () => {
-    const window = Number(contextInput.value), limit = Number(compactInput.value);
-    return window > 0 && limit > 0 ? `约 ${Math.round(limit / window * 100)}%` : '使用客户端默认值';
+    const win = Number(contextInput.value);
+    const limit = Number(compactInput.value);
+    return win > 0 && limit > 0 ? `约 ${Math.round((limit / win) * 100)}%` : '压缩：客户端默认';
   };
-  const ratio = el('span', { class: 'hint mono', text: ratioText() });
-  for (const input of [contextInput, compactInput]) input.addEventListener('input', () => { ratio.textContent = ratioText(); });
+  const ratio = el('span', { class: 'hint mono client-context-ratio', text: ratioText() });
 
-  return clientPanel(ctx, '本机参数与目录', [
-    el('div', { class: 'setting' }, [
-      el('div', { class: 'setting-main' }, [el('div', { class: 'setting-title', text: '上下文与自动压缩' }),
-        el('div', { class: 'setting-desc', text: needsRelaunch ? '设置已写入，重启后生效。' : '留空采用客户端默认压缩阈值；不要超过模型实际容量。' }),
+  let presetsSlot = null;
+  const syncPresets = () => {
+    if (!presetsSlot) return;
+    const next = contextPresetChips(ctx, CODEX_PRESETS, contextInput.value, (picked) => {
+      draft.contextWindow = picked;
+      draft.dirty = true;
+      contextInput.value = picked;
+      compactInput.setAttribute('max', String(picked || 1_000_000));
+      viewState.limitsError = '';
+      ratio.textContent = ratioText();
+      syncPresets();
+    }, viewState.limitsBusy);
+    presetsSlot.replaceWith(next);
+    presetsSlot = next;
+  };
+  presetsSlot = el('span');
+  syncPresets();
+
+  for (const input of [contextInput, compactInput]) {
+    input.addEventListener('input', () => {
+      compactInput.setAttribute('max', String(contextInput.value || 1_000_000));
+      ratio.textContent = ratioText();
+      syncPresets();
+    });
+  }
+
+  const badge = el('span', {
+    class: 'chip chip-codex mono client-context-badge',
+    text: formatContextBadge(modelLimits.contextWindow),
+  });
+
+  return clientPanel(ctx, '整体上下文与自动压缩', [
+    el('div', { class: 'setting client-context-setting' }, [
+      el('div', { class: 'setting-main' }, [
+        el('div', { class: 'setting-title-row' }, [
+          el('span', { class: 'setting-title', text: '全局统一模型容量' }),
+          presetsSlot,
+        ]),
+        el('div', {
+          class: 'setting-desc',
+          text: needsRelaunch
+            ? '设置已写入，重启 ChatGPT 后生效；Codex 下所有模型共用同一容量。'
+            : 'Codex 通道下所有模型共用此上下文总量，切换模型不会发生容量突变；压缩阈值留空采用客户端默认。',
+        }),
         viewState.limitsError ? el('div', { class: 'hint-error', text: viewState.limitsError }) : null,
       ]),
       el('div', { class: 'setting-ctl limits-controls' }, [
@@ -48,7 +128,14 @@ function modelSettings(ctx, { modelLimits, codex }) {
         clientButton(ctx, '保存设置', () => saveModelLimits(ctx), { icon: 'check', tone: 'btn-accent', disabled: viewState.limitsBusy }),
       ]),
     ]),
-    clientPathBar(ctx, '配置文件目录', codex.configPath, [clientButton(ctx, '打开 Codex 目录', () => openCodex(ctx), { icon: 'folder' })]),
+  ], { tone: 'codex', trailing: badge, className: 'client-context-panel' });
+}
+
+function directoryPanel(ctx, codex) {
+  return clientPanel(ctx, '本机目录', [
+    clientPathBar(ctx, '配置文件目录', codex.configPath, [
+      clientButton(ctx, '打开 Codex 目录', () => openCodex(ctx), { icon: 'folder' }),
+    ]),
   ]);
 }
 
@@ -193,7 +280,8 @@ export function renderCodex(root, ctx, actions) {
       ],
       notice,
     }),
+    contextSettingsPanel(ctx, modelLimits),
     renderModels(ctx, 'codex', inject.defaultModel || ''),
-    modelSettings(ctx, { modelLimits, codex }),
+    directoryPanel(ctx, codex),
   );
 }

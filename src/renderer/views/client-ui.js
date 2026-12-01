@@ -151,6 +151,35 @@ export function clientSwitch(ctx, target, enabled, action) {
   });
 }
 
+export function formatContextBadge(tokens, fallback = '客户端默认') {
+  const n = Number(tokens);
+  if (!Number.isSafeInteger(n) || n <= 0) return fallback;
+  if (n >= 1_000_000) {
+    return `${new Intl.NumberFormat('en', { maximumSignificantDigits: 3 }).format(n / 1_000_000)}M Token`;
+  }
+  if (n >= 1_000) {
+    return `${new Intl.NumberFormat('en', { maximumSignificantDigits: 3 }).format(n / 1_000)}K Token`;
+  }
+  return `${n.toLocaleString()} Token`;
+}
+
+export function contextPresetChips(ctx, presets, currentValue, onPick, disabled = false) {
+  const { el } = ctx;
+  const normalized = String(currentValue ?? '').trim();
+  return el('div', { class: 'context-presets', attrs: { role: 'group', 'aria-label': '上下文容量快捷预设' } },
+    presets.map(({ label, value }) => {
+      const target = value == null ? '' : String(value);
+      const active = normalized === target;
+      return el('button', {
+        class: `context-preset-chip${active ? ' is-active' : ''}`,
+        type: 'button',
+        disabled: disabled ? true : null,
+        attrs: { 'aria-pressed': String(active) },
+        on: { click: () => onPick(target) },
+      }, [el('span', { text: label })]);
+    }));
+}
+
 export function clientConfirm(ctx, title, description, action, fields = [], confirmText = '确认') {
   const { el } = ctx;
   const error = el('p', { class: 'hint', attrs: { role: 'status' } });

@@ -655,7 +655,7 @@ function createGateway(deps = {}) {
       if (client && req.headers[AGY_CATALOG_HEADER.toLowerCase()] === '1') {
         // agy accepts the Gemini catalog envelope even in OpenAI chat mode.
         // Both dedicated routes retain their own model assignments; ordinary catalogs stay OpenAI.
-        const catalog = buildAgyCatalog(filtered, cfg.antigravity?.modelContextWindows);
+        const catalog = buildAgyCatalog(filtered, cfg?.[client]?.contextWindow);
         if (catalog) {
           sendJson(res, 200, catalog);
           return;

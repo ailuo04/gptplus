@@ -376,6 +376,8 @@ const state = {
   logPaused: false,
   pendingRelaunch: false,
   relaunchNeeded: false,
+  relaunchTarget: 'chatgpt',
+  relaunchMenuOpen: false,
   plugins: [],
   update: {
     enabled: false,
@@ -973,10 +975,14 @@ const CLIENT_OPTIONS = Object.entries(VIEW_META).filter(([, meta]) => meta.clien
 }));
 let lastClientView = 'codex';
 const CLIENT_TAB_KEY = 'gptplus:last-client';
+const RELAUNCH_TARGET_KEY = 'gptplus:relaunch-target';
+const RELAUNCH_TARGETS = new Set(['chatgpt', 'orca', 'enabled']);
 function restoreLastClient() {
   try {
     const value = window.localStorage?.getItem(CLIENT_TAB_KEY);
     if (VIEW_META[value]?.clientIcon) lastClientView = value;
+    const savedTarget = window.localStorage?.getItem(RELAUNCH_TARGET_KEY);
+    if (RELAUNCH_TARGETS.has(savedTarget)) state.relaunchTarget = savedTarget;
   } catch { /* 受限环境仅记忆本次会话 */ }
 }
 
@@ -1444,24 +1450,143 @@ function renderNetworkControl() {
   ]);
 }
 
-/** 侧栏里的全局客户端重启动作：所有页面共用同一份确认状态。 */
+let relaunchMenuDocHandler = null;
+
+function closeRelaunchMenu() {
+  if (!state.relaunchMenuOpen) return;
+  state.relaunchMenuOpen = false;
+  if (relaunchMenuDocHandler) {
+    document.removeEventListener?.('pointerdown', relaunchMenuDocHandler, true);
+    relaunchMenuDocHandler = null;
+  }
+  renderSidebarAction();
+}
+
+function toggleRelaunchMenu() {
+  if (relaunchBusy) return;
+  if (state.relaunchMenuOpen) {
+    closeRelaunchMenu();
+    return;
+  }
+  state.relaunchMenuOpen = true;
+  if (relaunchMenuDocHandler) document.removeEventListener?.('pointerdown', relaunchMenuDocHandler, true);
+  relaunchMenuDocHandler = (event) => {
+    if (!dom.sidebarActions?.contains?.(event.target)) closeRelaunchMenu();
+  };
+  document.addEventListener?.('pointerdown', relaunchMenuDocHandler, true);
+  renderSidebarAction();
+}
+
+function selectRelaunchTarget(target) {
+  if (!RELAUNCH_TARGETS.has(target)) return;
+  state.relaunchTarget = target;
+  state.pendingRelaunch = false;
+  window.clearTimeout(relaunchTimer);
+  try { window.localStorage?.setItem(RELAUNCH_TARGET_KEY, target); } catch { /* ignore */ }
+  closeRelaunchMenu();
+  renderSidebarAction();
+}
+
+function enabledDesktopChannels() {
+  const codexOn = !!(state.inject || state.status?.inject)?.enabled;
+  const orcaOn = !!state.status?.orca?.enabled;
+  const gatewayRunning = (state.gateway || state.status?.gateway)?.running !== false;
+  return { codexOn, orcaOn, gatewayRunning };
+}
+
+function currentRelaunchSpec() {
+  const target = RELAUNCH_TARGETS.has(state.relaunchTarget) ? state.relaunchTarget : 'chatgpt';
+  const { codexOn, orcaOn } = enabledDesktopChannels();
+  if (target === 'orca') {
+    return {
+      target,
+      includesChatGpt: false,
+      includesOrca: true,
+      needsRelaunch: false,
+      idleText: '重启 Orca',
+      confirmText: '确认重启 Orca？',
+      busyText: '正在重启 Orca…',
+      idleTitle: orcaOn ? '以网关模式重启 Orca，重新挂载 /orca 本地网关环境' : '请先在客户端页开启 Orca 网关通道',
+      confirmTitle: '再次点击确认，立即关闭当前 Orca 窗口并以网关模式重启',
+      busyTitle: '正在重启 Orca 并挂载网关环境，请稍候',
+      toneClass: 'is-target-orca',
+    };
+  }
+  if (target === 'enabled') {
+    const needsRelaunch = codexOn && !!state.relaunchNeeded;
+    const summary = codexOn && orcaOn ? '全部已启用' : codexOn ? '已启用 (ChatGPT)' : orcaOn ? '已启用 (Orca)' : '已启用端';
+    return {
+      target,
+      includesChatGpt: codexOn,
+      includesOrca: orcaOn,
+      needsRelaunch,
+      idleText: needsRelaunch ? '重启已启用（待生效）' : `重启${summary}`,
+      confirmText: codexOn && orcaOn ? '确认重启全部？' : codexOn ? '确认重启 ChatGPT？' : '确认重启 Orca？',
+      busyText: '正在重启客户端…',
+      idleTitle: codexOn && orcaOn
+        ? '依次重启已开启通道的 ChatGPT 与 Orca（网关模式）'
+        : codexOn ? '重启已开启通道的 ChatGPT'
+          : orcaOn ? '以网关模式重启已开启通道的 Orca'
+            : '当前没有已开启网关通道的桌面客户端（ChatGPT / Orca）',
+      confirmTitle: '再次点击确认，立即重启已开启通道的桌面客户端',
+      busyTitle: '正在重启已开启通道的客户端，请稍候',
+      toneClass: 'is-target-enabled',
+    };
+  }
+  const needsRelaunch = !!state.relaunchNeeded;
+  return {
+    target: 'chatgpt',
+    includesChatGpt: true,
+    includesOrca: false,
+    needsRelaunch,
+    idleText: needsRelaunch ? '重启 ChatGPT（待生效）' : '重启 ChatGPT',
+    confirmText: '确认重启 ChatGPT？',
+    busyText: '正在重启 ChatGPT…',
+    idleTitle: '结束 ChatGPT.exe 再重新启动，让它重新读取模型清单',
+    confirmTitle: '再次点击确认，立即结束并重新启动 ChatGPT.exe',
+    busyTitle: '正在结束旧的 ChatGPT 进程并重新启动，请稍候',
+    toneClass: 'is-target-codex',
+  };
+}
+
+/** 侧栏里的全局客户端重启动作：支持切换 ChatGPT / Orca / 已启用客户端，共用两段确认。 */
 function renderSidebarAction() {
   if (!dom.sidebarActions) return;
   const pending = state.pendingRelaunch;
-  const needed = state.relaunchNeeded;
-  const button = el('button', {
-    class: 'btn btn-sm sidebar-relaunch '
-      + (relaunchBusy ? 'btn-ghost is-busy' : pending || needed ? 'btn-danger' : 'btn-ghost'),
+  const spec = currentRelaunchSpec();
+  const { codexOn, orcaOn, gatewayRunning } = enabledDesktopChannels();
+  const danger = !relaunchBusy && (pending || spec.needsRelaunch);
+  const hiddenPendingAlert = !spec.includesChatGpt && !!state.relaunchNeeded && !relaunchBusy;
+
+  const mainButton = el('button', {
+    class: `btn btn-sm sidebar-relaunch ${spec.toneClass} `
+      + (relaunchBusy ? 'btn-ghost is-busy' : danger ? 'btn-danger' : 'btn-ghost'),
     type: 'button',
     disabled: !api || relaunchBusy ? true : null,
-    title: relaunchBusy
-      ? '正在结束旧的 ChatGPT 进程并重新启动，请稍候'
-      : pending
-        ? '再次点击确认，立即结束并重新启动 ChatGPT.exe'
-        : '结束 ChatGPT.exe 再重新启动，让它重新读取模型清单',
+    title: relaunchBusy ? spec.busyTitle : pending ? spec.confirmTitle : spec.idleTitle,
     on: {
       click: () => {
         if (relaunchBusy) return;
+        closeRelaunchMenu();
+        if (spec.target === 'orca') {
+          if (!orcaOn) {
+            toast('请先在「客户端 → Orca」开启网关通道后再执行网关重启', 'warn');
+            return;
+          }
+          if (!gatewayRunning) {
+            toast('本地网关未运行，请先在设置中启动本地网关', 'warn');
+            return;
+          }
+        } else if (spec.target === 'enabled') {
+          if (!codexOn && !orcaOn) {
+            toast('当前没有已开启通道的桌面客户端（ChatGPT / Orca）', 'warn');
+            return;
+          }
+          if (!codexOn && orcaOn && !gatewayRunning) {
+            toast('本地网关未运行，无法以网关模式重启 Orca', 'warn');
+            return;
+          }
+        }
         if (!state.pendingRelaunch) {
           state.pendingRelaunch = true;
           renderSidebarAction();
@@ -1474,20 +1599,87 @@ function renderSidebarAction() {
           }, 6000);
           return;
         }
-        void relaunchChatGpt();
+        void executeSelectedRelaunch();
       },
     },
   }, [
     icon(relaunchBusy ? 'refresh' : 'power', 13),
     el('span', {
-      text: relaunchBusy
-        ? '正在重启 ChatGPT…'
-        : pending
-          ? '确认重启 ChatGPT？'
-          : needed ? '重启 ChatGPT（待生效）' : '重启 ChatGPT',
+      class: 'sidebar-relaunch-label ellipsis',
+      text: relaunchBusy ? spec.busyText : pending ? spec.confirmText : spec.idleText,
     }),
   ]);
-  dom.sidebarActions.replaceChildren(button);
+
+  const pickerBtn = el('button', {
+    class: `btn btn-sm sidebar-relaunch-picker-btn${state.relaunchMenuOpen ? ' is-open' : ''}${danger ? ' is-danger' : ''}`,
+    type: 'button',
+    disabled: !api || relaunchBusy ? true : null,
+    title: hiddenPendingAlert ? '切换重启目标（ChatGPT 有未生效配置）' : '切换重启目标（ChatGPT / Orca / 已启用客户端）',
+    attrs: {
+      'aria-label': '选择重启目标',
+      'aria-haspopup': 'menu',
+      'aria-expanded': String(!!state.relaunchMenuOpen),
+    },
+    on: { click: () => toggleRelaunchMenu() },
+  }, [
+    icon(state.relaunchMenuOpen ? 'chevronDown' : 'chevronUp', 12),
+    hiddenPendingAlert ? el('span', { class: 'sidebar-relaunch-dot', attrs: { 'aria-hidden': 'true' } }) : null,
+  ]);
+
+  const menuItems = [
+    {
+      id: 'chatgpt',
+      title: '重启 ChatGPT',
+      sub: state.relaunchNeeded ? '配置待生效 · 重新加载清单' : '重新加载 Codex 模型清单',
+      badge: state.relaunchNeeded ? '待生效' : null,
+    },
+    {
+      id: 'orca',
+      title: '以网关模式重启 Orca',
+      sub: !orcaOn ? '需先开启 Orca 网关通道' : !gatewayRunning ? '需先启动本地网关' : '关闭并重新挂载 /orca 网关',
+    },
+    {
+      id: 'enabled',
+      title: '重启已启用客户端',
+      sub: codexOn && orcaOn
+        ? '同时重启 ChatGPT 与 Orca'
+        : codexOn ? '当前启用：ChatGPT（agy 新终端直连）'
+          : orcaOn ? '当前启用：Orca（agy 新终端直连）'
+            : '暂无已开启通道的桌面端',
+    },
+  ];
+
+  const menu = state.relaunchMenuOpen
+    ? el('div', {
+        class: 'sidebar-relaunch-menu',
+        attrs: { role: 'menu', 'aria-label': '选择客户端重启目标' },
+      }, menuItems.map((item) => {
+        const selected = spec.target === item.id;
+        return el('button', {
+          class: `sidebar-relaunch-option${selected ? ' is-selected' : ''}`,
+          type: 'button',
+          data: { relaunchTarget: item.id },
+          attrs: { role: 'menuitemradio', 'aria-checked': String(selected) },
+          on: { click: () => selectRelaunchTarget(item.id) },
+        }, [
+          el('div', { class: 'sidebar-relaunch-option-main' }, [
+            el('div', { class: 'sidebar-relaunch-option-head' }, [
+              el('span', { class: 'sidebar-relaunch-option-title', text: item.title }),
+              item.badge ? el('span', { class: 'chip chip-err sidebar-relaunch-badge', text: item.badge }) : null,
+            ]),
+            el('span', { class: 'sidebar-relaunch-option-sub', text: item.sub }),
+          ]),
+          el('span', { class: `sidebar-relaunch-check${selected ? ' is-selected' : ''}` }, [icon('check', 13)]),
+        ]);
+      }))
+    : null;
+
+  dom.sidebarActions.replaceChildren(
+    el('div', { class: `sidebar-relaunch-wrap${danger ? ' is-danger' : ''}` }, [
+      menu,
+      el('div', { class: 'sidebar-relaunch-group' }, [mainButton, pickerBtn]),
+    ]),
+  );
 }
 
 /** 用户明确选择更新时，开始下载；检测到版本本身不会触发这个函数。 */
@@ -1627,8 +1819,47 @@ function renderRelaunchState() {
   renderChrome();
   // 主页黄条也由 relaunchNeeded 决定：从侧栏重启成功后必须让它消失，
   // 否则用户会以为配置仍然没生效（设置页同理）。
-  if (state.view === 'settings' || state.view === 'home' || state.view === 'codex') {
+  if (state.view === 'settings' || state.view === 'home' || state.view === 'codex' || state.view === 'orca') {
     renderCurrent(false, { preserveScrollTop: true });
+  }
+}
+
+async function runChatGptRelaunchStep(wasNeeded) {
+  try {
+    const res = await api.relaunchChatGpt();
+    if (res && res.ok) {
+      state.relaunchNeeded = false;
+      observedWriteAt = Math.max(observedWriteAt, Date.now());
+      if (res.injected === false) {
+        toast(`ChatGPT 已重启，但输入框用量栏注入失败：${res.injectError || '无法连接调试端口'}`, 'warn', 7000);
+      } else {
+        toast('已重启 ChatGPT 客户端：新的模型清单已加载', 'ok');
+      }
+      logLocal(res.injected === false ? 'warn' : 'info', res.injected === false
+        ? `ChatGPT 已重启，但输入框用量栏注入失败：${res.injectError || '无法连接调试端口'}`
+        : '已重启 ChatGPT 客户端并加载新的模型清单');
+      return true;
+    }
+    state.relaunchNeeded = wasNeeded || state.relaunchNeeded;
+    toast(`重启失败：${(res && res.error) || '未知错误'}`, 'error');
+    return false;
+  } catch (err) {
+    state.relaunchNeeded = wasNeeded || state.relaunchNeeded;
+    toastError(err, '重启 ChatGPT 失败');
+    return false;
+  }
+}
+
+async function runOrcaRestartStep() {
+  try {
+    const next = await api.restartOrca();
+    if (next && typeof next === 'object') state.orcaRuntime = next;
+    toast('已以网关模式重启 Orca', 'ok');
+    logLocal('info', '已以网关模式重启 Orca');
+    return true;
+  } catch (err) {
+    toastError(err, '重启 Orca 失败');
+    return false;
   }
 }
 
@@ -1642,36 +1873,46 @@ async function relaunchChatGpt() {
   state.pendingRelaunch = false;
   window.clearTimeout(relaunchTimer);
   relaunchBusy = true;
-  // 用户确认后先撤掉红色警示：结束旧进程、等待退出、再唤起客户端需要几秒，
-  // 这段时间按钮应显示“正在重启”，而不是继续停在“配置待生效”。
-  // 同时把已观察到的写入时间推进到现在，防止还在路上的旧状态广播把红色又标回来。
   state.relaunchNeeded = false;
   observedWriteAt = Math.max(observedWriteAt, Date.now());
   renderRelaunchState();
   try {
-    const res = await api.relaunchChatGpt();
-    if (res && res.ok) {
-      // 重启完成后再收一次时间戳：重启过程中若有新写入，新的 ChatGPT 进程已经会读到它。
-      state.relaunchNeeded = false;
-      observedWriteAt = Math.max(observedWriteAt, Date.now());
-      if (res.injected === false) {
-        toast(`ChatGPT 已重启，但输入框用量栏注入失败：${res.injectError || '无法连接调试端口'}`, 'warn', 7000);
-      } else {
-        toast('已重启 ChatGPT 客户端：新的模型清单已加载', 'ok');
-      }
-      logLocal(res.injected === false ? 'warn' : 'info', res.injected === false
-        ? `ChatGPT 已重启，但输入框用量栏注入失败：${res.injectError || '无法连接调试端口'}`
-        : '已重启 ChatGPT 客户端并加载新的模型清单');
-      return true;
-    } else {
-      state.relaunchNeeded = wasNeeded || state.relaunchNeeded;
-      toast(`重启失败：${(res && res.error) || '未知错误'}`, 'error');
-      return false;
+    return await runChatGptRelaunchStep(wasNeeded);
+  } finally {
+    relaunchBusy = false;
+    renderRelaunchState();
+  }
+}
+
+async function executeSelectedRelaunch() {
+  const spec = currentRelaunchSpec();
+  if (spec.target === 'chatgpt') return relaunchChatGpt();
+  if (relaunchBusy) return false;
+  const wasNeeded = state.relaunchNeeded;
+  const { gatewayRunning } = enabledDesktopChannels();
+  state.pendingRelaunch = false;
+  window.clearTimeout(relaunchTimer);
+  relaunchBusy = true;
+  if (spec.includesChatGpt) {
+    state.relaunchNeeded = false;
+    observedWriteAt = Math.max(observedWriteAt, Date.now());
+  }
+  renderRelaunchState();
+  try {
+    let ok = true;
+    if (spec.includesChatGpt) {
+      ok = (await runChatGptRelaunchStep(wasNeeded)) && ok;
     }
-  } catch (err) {
-    state.relaunchNeeded = wasNeeded || state.relaunchNeeded;
-    toastError(err, '重启 ChatGPT 失败');
-    return false;
+    if (spec.includesOrca) {
+      if (!gatewayRunning) {
+        toast('本地网关未运行，已跳过 Orca 网关重启', 'warn');
+        logLocal('warn', '本地网关未运行，已跳过 Orca 网关重启');
+        ok = false;
+      } else {
+        ok = (await runOrcaRestartStep()) && ok;
+      }
+    }
+    return ok;
   } finally {
     relaunchBusy = false;
     renderRelaunchState();
@@ -2154,6 +2395,11 @@ function wireStaticDom() {
   });
 
   window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.relaunchMenuOpen) {
+      e.preventDefault();
+      closeRelaunchMenu();
+      return;
+    }
     if (e.key === 'Escape' && isModalOpen()) {
       e.preventDefault();
       closeModal();

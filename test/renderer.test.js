@@ -264,8 +264,7 @@ test('preload 暴露的每个 API 键都在渲染层被调用过', () => {
   const sources = allRendererJs();
   for (const key of keys) {
     // 保留兼容 API：排序走批量拖动，本地模型全局启停随提供商表单保存。
-    // 兼容旧版 Orca API；现有 UI 使用统一的网关唤起入口。
-    if (key === 'moveModel' || key === 'setModelEnabled' || key === 'restartOrca') continue;
+    if (key === 'moveModel' || key === 'setModelEnabled') continue;
     const hit = sources.find((s) => new RegExp(`\\b${key}\\b`).test(s.src));
     assert.ok(hit, `window.gptplus.${key} 没有任何界面代码调用（漏接 API）`);
   }
@@ -1147,6 +1146,15 @@ class FakeNode {
     return this;
   }
 
+  replaceWith(node) {
+    const parent = this.parentNode;
+    if (!parent || node === this) return;
+    if (node instanceof FakeNode && node.parentNode) node.parentNode.removeChild(node);
+    parent.childNodes.splice(parent.childNodes.indexOf(this), 1, node);
+    this.parentNode = null;
+    if (node instanceof FakeNode) node.parentNode = parent;
+  }
+
   removeChild(node) {
     const index = this.childNodes.indexOf(node);
     if (index >= 0) this.childNodes.splice(index, 1);
@@ -1319,6 +1327,17 @@ function makeApi(state, calls) {
       );
       return state.status;
     },
+    setAgyContextWindow: async (patch) => {
+      calls.push(['setAgyContextWindow', patch]);
+      const { client, windowTokens } = patch;
+      state.status = { ...state.status, [client]: { ...state.status[client], contextWindow: windowTokens } };
+      return state.status;
+    },
+    setAgyAutoCompact: async (value) => {
+      calls.push(['setAgyAutoCompact', value]);
+      state.status = { ...state.status, antigravity: { ...state.status.antigravity, autoCompactThreshold: value.trim() || null } };
+      return state.status;
+    },
     getModelLimits: async () => state.modelLimits,
     setModelLimits: async (patch) => {
       calls.push(['setModelLimits', patch]);
@@ -1483,6 +1502,8 @@ function fixtureState(overrides = {}) {
   return {
     view: 'providers',
     status: {
+      antigravity: { enabled: false, contextWindow: null, autoCompactThreshold: null, defaultModel: null },
+      orca: { enabled: false, contextWindow: null, executablePath: '', defaultModel: null },
       appVersion: '0.1.0',
       theme: 'dark',
       providers: 2,
@@ -2260,7 +2281,7 @@ test('带图标的选择器展示当前项和各选项，键盘可以切换', as
   }
 });
 
-test('三个客户端先展示连接总览，再显示本机设置与分区管理', async () => {
+test('三个客户端在概览和专属模型表之间显示整体上下文，不再使用逐模型窗口', async () => {
   const tmp = copyRendererToTemp();
   try {
     const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
@@ -2276,7 +2297,14 @@ test('三个客户端先展示连接总览，再显示本机设置与分区管�
       const actions = new FakeNode('div');
       module[render](root, ctx, actions);
       const headings = root.children.map((panel) => panel.findTag('h2')[0]?.textContent);
-      assert.deepEqual(headings, [label.split(' ')[0], '专属模型', '本机参数与目录'], view);
+      const limitsTitle = view === 'orca' ? '整体上下文容量' : '整体上下文与自动压缩';
+      assert.deepEqual(headings, [label.split(' ')[0], limitsTitle, '专属模型', '本机目录'], view);
+      assert.deepEqual(root.find('client-context-panel'), [root.children[1]], view);
+      assert.deepEqual(root.find('client-models-card'), [root.children[2]], view);
+      assert.match(root.children[2].allText(), /GPT-6\.1 Sol/, '模型真正出现在列表中，排除空表导致的误通过');
+      assert.equal(root.children[2].find('model-context').length, 0, view);
+      assert.equal(root.children[2].findTag('button').some((button) =>
+        /上下文窗口/.test(button.getAttribute('aria-label') || '')), false, view);
       assert.equal(root.find('pcard').length, 0, '客户端不再嵌入提供商卡片');
       assert.equal(byAttr(root.children[0], 'aria-label', label).length, 1, view);
       assert.deepEqual(actions.children.map((node) => node.textContent), ['刷新'], view);
@@ -2712,7 +2740,7 @@ test('开机自启动冲突：ChatGPT 自带启动开启时弹窗让用户二选
   }
 });
 
-test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', async () => {
+test('侧栏默认重启 ChatGPT：二次确认后撤下红色警示，失败时恢复', async () => {
   const tmp = copyRendererToTemp();
   try {
     installFakeDom();
@@ -2751,6 +2779,8 @@ test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', 
       await flush();
     };
 
+    assert.equal(buttonText(), '重启 ChatGPT');
+    assert.equal(isDanger(), false);
     await simulateWrite();
     assert.equal(isDanger(), true, '有未生效配置时按钮必须是红色');
     assert.match(buttonText(), /待生效/);
@@ -2758,6 +2788,7 @@ test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', 
     click(button());
     await flush();
     assert.match(buttonText(), /确认重启/, '第一次点击只进入确认态');
+    assert.deepEqual(calls, [], '第一次点击不应调用重启 API');
     click(button());
     await flush();
     assert.equal(calls.filter((call) => call[0] === 'relaunchChatGpt').length, 1, '确认后必须调用重启 API');
@@ -2790,6 +2821,104 @@ test('重启 ChatGPT：确认后立即撤下红色警示，失败时才恢复', 
     await flush();
     assert.equal(appMod.state.relaunchNeeded, true, '重启失败后必须恢复待重启警示');
     assert.equal(isDanger(), true);
+    assert.equal(button().disabled, false);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.window;
+    delete globalThis.navigator;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('侧栏可切换 Orca 与已启用客户端，仅在确认后按顺序调用重启 API', async () => {
+  const tmp = copyRendererToTemp();
+  try {
+    installFakeDom();
+    const nodes = new Map([...read(HTML).matchAll(/\bid="([^"]+)"/g)]
+      .map((match) => [match[1], new FakeNode('div')]));
+    document.getElementById = (id) => nodes.get(id) || null;
+    const initial = fixtureState();
+    const calls = [];
+    let onStatus;
+    let finishChatGpt;
+    window.gptplus = {
+      ...makeApi(initial, []),
+      onStatus: (cb) => { onStatus = cb; return () => {}; },
+      relaunchChatGpt: () => {
+        calls.push('relaunchChatGpt');
+        return new Promise((resolve) => { finishChatGpt = resolve; });
+      },
+      restartOrca: async () => {
+        calls.push('restartOrca');
+        return { running: true, gatewayMounted: true };
+      },
+    };
+    const app = await import(pathToFileURL(path.join(tmp, 'app.js')).href);
+    await flush();
+    const sidebar = nodes.get('sidebar-actions');
+    const button = () => sidebar.find('sidebar-relaunch')[0];
+    const picker = () => byAttr(sidebar, 'aria-label', '选择重启目标')[0];
+    const option = (target) => byAttr(sidebar, 'role', 'menuitemradio').find((item) => item.dataset.relaunchTarget === target);
+    const menu = () => byAttr(sidebar, 'role', 'menu');
+    const choose = (target) => {
+      click(picker());
+      assert.equal(picker().getAttribute('aria-expanded'), 'true');
+      assert.equal(menu().length, 1);
+      click(option(target));
+      assert.equal(picker().getAttribute('aria-expanded'), 'false');
+      assert.equal(menu().length, 0);
+    };
+    const group = sidebar.find('sidebar-relaunch-group')[0];
+    assert.deepEqual(group.findTag('button'), [button(), picker()]);
+    assert.equal(picker().getAttribute('aria-expanded'), 'false');
+    click(picker());
+    assert.deepEqual(byAttr(sidebar, 'role', 'menuitemradio').map((item) => item.dataset.relaunchTarget), ['chatgpt', 'orca', 'enabled']);
+    assert.equal(option('chatgpt').getAttribute('aria-checked'), 'true');
+    assert.match(option('orca').allText(), /需先开启 Orca 网关通道/);
+    click(picker());
+
+    choose('orca');
+    assert.equal(button().textContent, '重启 Orca');
+    click(button());
+    await flush();
+    assert.equal(button().textContent, '重启 Orca', '未开通道不进入确认态');
+    assert.deepEqual(calls, []);
+    assert.match(nodes.get('toast-root').allText(), /开启网关通道后再执行网关重启/);
+
+    onStatus({
+      ...initial.status,
+      codex: { ...initial.status.codex, lastWrite: { at: Date.now(), ok: true } },
+      orca: { ...initial.status.orca, enabled: true },
+    });
+    await flush();
+    click(picker());
+    assert.equal(option('orca').getAttribute('aria-checked'), 'true');
+    click(picker());
+    click(button());
+    assert.equal(button().textContent, '确认重启 Orca？');
+    assert.deepEqual(calls, []);
+    click(button());
+    await flush();
+    assert.deepEqual(calls, ['restartOrca']);
+    assert.equal(app.state.orcaRuntime.gatewayMounted, true);
+    assert.equal(picker().find('sidebar-relaunch-dot').length, 1, 'Orca 重启不能清除 ChatGPT 待生效提示');
+
+    calls.length = 0;
+    choose('enabled');
+    assert.equal(button().textContent, '重启已启用（待生效）');
+    assert.ok(sidebar.find('btn-danger').includes(button()));
+    click(button());
+    assert.equal(button().textContent, '确认重启全部？');
+    assert.deepEqual(calls, []);
+    click(button());
+    await flush();
+    assert.deepEqual(calls, ['relaunchChatGpt'], '必须等 ChatGPT 完毕，再启动 Orca 步骤');
+    assert.equal(button().disabled, true);
+    assert.equal(picker().disabled, true);
+    finishChatGpt({ ok: true });
+    await flush();
+    assert.deepEqual(calls, ['relaunchChatGpt', 'restartOrca']);
+    assert.equal(button().textContent, '重启全部已启用');
     assert.equal(button().disabled, false);
   } finally {
     delete globalThis.document;
@@ -4521,91 +4650,92 @@ test('三个客户端的默认模型即选即存、过滤和模型分配使用�
   }
 });
 
-test('Antigravity 本机设置可保存或清空自动压缩阈值', async () => {
+test('Antigravity 与 Orca 从输入框及快捷预设独立保存或清空整体上下文，非法窗口不提交', async () => {
   const tmp = copyRendererToTemp();
   try {
     const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [app, agy] = await Promise.all([load('app.js'), load('views/antigravity.js')]);
+    const [app, agy, orca] = await Promise.all([load('app.js'), load('views/antigravity.js'), load('views/orca.js')]);
     installFakeDom();
     const ctx = makeCtx(app, fixtureState({ view: 'antigravity' }));
-    ctx.state.status.antigravity = { enabled: false, autoCompactThreshold: '120K' };
-    const saved = [];
-    ctx.api.setAgyAutoCompact = async (value) => {
-      saved.push(value);
-      return { ...ctx.state.status, antigravity: { enabled: false, autoCompactThreshold: value.trim() || null } };
-    };
+    Object.assign(ctx.state.status.antigravity, { contextWindow: 400000, autoCompactThreshold: '120K' });
     const root = new FakeNode('main');
     const actions = new FakeNode('div');
-    agy.renderAntigravity(root, ctx, actions);
-    const input = byAttr(root.children[2], 'aria-label', '自动压缩阈值')[0];
-    assert.ok(input);
-    assert.equal(input.value, '120K');
-    assert.match(root.children[2].allText(), /Windows 当前用户环境变量.*新开的终端/);
-    const save = buttonsWithText(root.children[2], '保存阈值')[0];
-    input.value = '80%';
-    await save.listeners.click[0]();
-    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
-    input.value = '';
-    await save.listeners.click[0]();
-    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, null);
-    assert.deepEqual(saved, ['80%', '']);
-  } finally {
-    delete globalThis.document;
-    delete globalThis.window;
-    delete globalThis.navigator;
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
+    const renderers = { antigravity: agy.renderAntigravity, orca: orca.renderOrca };
+    ctx.renderCurrent = () => renderers[ctx.state.view](root, ctx, actions);
+    const render = (client) => { ctx.state.view = client; ctx.renderCurrent(); };
+    const panel = () => root.find('client-context-panel')[0];
+    const win = () => byAttr(panel(), 'aria-label', '上下文窗口 Token')[0];
+    const compact = () => byAttr(panel(), 'aria-label', '自动压缩阈值')[0];
+    const preset = (label) => panel().find('context-preset-chip').find((button) => button.textContent === label);
+    const pick = (label, value) => {
+      click(preset(label));
+      assert.equal(win().value, value);
+      assert.equal(preset(label).getAttribute('aria-pressed'), 'true');
+    };
+    const save = async () => {
+      click(buttonsWithText(panel(), '保存设置')[0]);
+      await flush();
+      ctx.renderCurrent();
+    };
 
-test('Antigravity 与 Orca 模型页共用每个模型的上下文窗口，不影响 Codex', async () => {
-  const tmp = copyRendererToTemp();
-  try {
-    const load = (rel) => import(pathToFileURL(path.join(tmp, rel)).href);
-    const [app, modelView] = await Promise.all([load('app.js'), load('views/models.js')]);
-    installFakeDom();
-    const calls = [];
-    const ctx = makeCtx(app, fixtureState({ view: 'antigravity' }), calls);
-    const model = ctx.state.models[0];
-    model.assignedClients = ['antigravity', 'codex', 'orca'];
-    const key = model.orderKey || `${model.providerId}::${model.modelId}`;
-    ctx.state.status.antigravity = { modelContextWindows: { [key]: 400000 }, autoCompactThreshold: '80%' };
-    const saved = [];
-    ctx.api.setAgyContextWindow = async (patch) => {
-      saved.push(patch);
-      return { ...ctx.state.status, antigravity: { ...ctx.state.status.antigravity,
-        modelContextWindows: patch.windowTokens == null ? {} : { [key]: patch.windowTokens } } };
-    };
-    const buttonFor = (client) => byAttr(modelView.renderModels(ctx, client), 'aria-label', `设置上下文窗口 ${model.label || model.modelId}`)[0];
-    assert.equal(buttonFor('codex'), undefined);
-    assert.equal(buttonFor('orca').textContent, '400K');
-    assert.ok(/\bbtn-accent\b/.test(buttonFor('orca').className));
-    const open = (client) => {
-      const button = buttonFor(client);
-      assert.ok(button);
-      button.listeners.click[0]();
-      return calls.filter(([name]) => name === 'openModal').at(-1)[1];
-    };
-    let modal = open('orca');
-    let input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
-    assert.equal(String(input.value), '400000');
-    input.value = '512000';
-    await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
-    modal = open('antigravity');
-    input = byAttr(modal, 'aria-label', '上下文窗口 Token')[0];
-    assert.equal(String(input.value), '512000');
-    input.value = '';
-    await buttonsWithText(modal, '保存窗口')[0].listeners.click[0]();
-    assert.deepEqual(saved, [
-      { client: 'orca', modelKey: key, windowTokens: 512000 },
-      { client: 'antigravity', modelKey: key, windowTokens: null },
-    ]);
+    render('antigravity');
+    assert.equal(win().value, '400000');
+    assert.equal(compact().value, '120K');
+    assert.equal(preset('400K').getAttribute('aria-pressed'), 'true');
+    type(win(), '512000');
+    type(compact(), '80%');
+    await save();
+    assert.equal(ctx.state.status.antigravity.contextWindow, 512000);
     assert.equal(ctx.state.status.antigravity.autoCompactThreshold, '80%');
-    for (const client of ['antigravity', 'orca']) {
-      const button = buttonFor(client);
-      assert.equal(button.textContent, '默认窗口');
-      assert.match(button.className, /\bmodel-context\b/);
-      assert.doesNotMatch(button.className, /\bbtn-accent\b/);
+    assert.equal(ctx.state.status.orca.contextWindow, null);
+
+    render('orca');
+    assert.equal(win().value, '');
+    assert.equal(compact(), undefined);
+    pick('1M', '1000000');
+    await save();
+    assert.equal(ctx.state.status.orca.contextWindow, 1000000);
+    assert.equal(ctx.state.status.antigravity.contextWindow, 512000);
+
+    for (const [client, bad] of [['antigravity', '99999'], ['orca', '1000000.5']]) {
+      render(client);
+      const count = ctx._calls.length;
+      type(win(), bad);
+      await save();
+      assert.deepEqual(ctx._calls.slice(count), [['toast', 'warn', '上下文窗口不合法，未保存']]);
+      assert.match(panel().find('hint-error')[0].allText(), /100,000–10,000,000/);
     }
+
+    render('antigravity');
+    pick('200K', '200000');
+    await save();
+    assert.equal(ctx.state.status.antigravity.contextWindow, 200000);
+    pick('默认', '');
+    type(compact(), '');
+    await save();
+    assert.equal(ctx.state.status.antigravity.contextWindow, null);
+    assert.equal(ctx.state.status.antigravity.autoCompactThreshold, null);
+    assert.equal(ctx.state.status.orca.contextWindow, 1000000);
+
+    render('orca');
+    type(win(), '600000');
+    await save();
+    type(win(), '');
+    await save();
+    assert.equal(ctx.state.status.orca.contextWindow, null);
+    assert.deepEqual(callsOf(ctx, 'setAgyContextWindow'), [
+      ['setAgyContextWindow', { client: 'antigravity', windowTokens: 512000 }],
+      ['setAgyContextWindow', { client: 'orca', windowTokens: 1000000 }],
+      ['setAgyContextWindow', { client: 'antigravity', windowTokens: 200000 }],
+      ['setAgyContextWindow', { client: 'antigravity', windowTokens: null }],
+      ['setAgyContextWindow', { client: 'orca', windowTokens: 600000 }],
+      ['setAgyContextWindow', { client: 'orca', windowTokens: null }],
+    ]);
+    assert.deepEqual(callsOf(ctx, 'setAgyAutoCompact'), [
+      ['setAgyAutoCompact', '80%'], ['setAgyAutoCompact', '80%'], ['setAgyAutoCompact', ''],
+    ]);
+    assert.deepEqual(ctx.state.modelLimits, { contextWindow: 1_000_000, autoCompactTokenLimit: null });
+    assert.equal(callsOf(ctx, 'setModelLimits').length, 0);
   } finally {
     delete globalThis.document;
     delete globalThis.window;

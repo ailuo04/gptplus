@@ -22,7 +22,7 @@ const MAX_SECURE_SECRET_BYTES = 1024 * 1024;
 const DEFAULT_PROXY_MODE = 'system';
 const { DEFAULT_SYNC_INTERVAL_MINUTES, MIN_SYNC_INTERVAL_MINUTES, MAX_SYNC_INTERVAL_MINUTES, randomPeerId } = require('./peer-sharing.js');
 const { CLIENT_IDS, normalizeClientIds } = require('./model-utils.js');
-const { normalizeAgyContextWindows } = require('./antigravity-models.js');
+const { normalizeAgyContextWindow, validAgyContextWindow } = require('./antigravity-models.js');
 
 function deepCopy(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -312,6 +312,15 @@ function normalizeProvider(raw, usedIds) {
   };
 }
 
+function normalizeAntigravityContextWindow(config) {
+  if (config?.contextWindow !== undefined) return normalizeAgyContextWindow(config.contextWindow);
+  const legacy = config?.modelContextWindows;
+  if (!isPlainObject(legacy)) return null;
+  // Only migrate when choosing a single limit won't discard any valid legacy limit.
+  const windows = new Set(Object.values(legacy).filter(validAgyContextWindow));
+  return windows.size === 1 ? windows.values().next().value : null;
+}
+
 function normalizeConfig(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const g = isPlainObject(src.gateway) ? src.gateway : {};
@@ -363,7 +372,7 @@ function normalizeConfig(raw) {
     antigravity: {
       enabled: src.antigravity?.enabled === true,
       autoCompactThreshold: normalizeAgyAutoCompactThreshold(src.antigravity?.autoCompactThreshold),
-      modelContextWindows: normalizeAgyContextWindows(src.antigravity?.modelContextWindows),
+      contextWindow: normalizeAntigravityContextWindow(src.antigravity),
       defaultModel:
         typeof src.antigravity?.defaultModel === 'string' && src.antigravity.defaultModel.trim()
           ? src.antigravity.defaultModel.trim()
@@ -372,6 +381,7 @@ function normalizeConfig(raw) {
     orca: {
       enabled: src.orca?.enabled === true,
       executablePath: typeof src.orca?.executablePath === 'string' ? src.orca.executablePath.trim() : '',
+      contextWindow: normalizeAgyContextWindow(src.orca?.contextWindow),
       defaultModel:
         typeof src.orca?.defaultModel === 'string' && src.orca.defaultModel.trim()
           ? src.orca.defaultModel.trim()

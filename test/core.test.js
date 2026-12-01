@@ -252,7 +252,7 @@ test('store ignores removed plugin and client fields when reading legacy config'
   assert.equal(Object.hasOwn(config, 'weixin'), false);
   assert.equal(Object.hasOwn(config, 'qqbot'), false);
   assert.deepEqual(Object.keys(config.plugins), ['future-plugin']);
-  assert.deepEqual(config.orca, { enabled: true, defaultModel: 'model', executablePath: '' });
+  assert.deepEqual(config.orca, { enabled: true, executablePath: '', contextWindow: null, defaultModel: 'model' });
   assert.deepEqual(createPluginManager({ store }).list().map(({ id }) => id), ['custom-imagegen', 'usage-statusline', 'voice-input']);
 });
 
