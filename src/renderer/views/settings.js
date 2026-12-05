@@ -79,7 +79,7 @@ function peerSummaryCard(ctx, peer) {
     el('header', { class: 'card-head' }, [
       icon('plug', 14),
       el('span', { class: 'card-title', text: '对等共享' }),
-      el('span', { class: 'card-desc', text: '双向发布本机模型或连接另一台 gpt++' }),
+      el('span', { class: 'card-desc', text: '双向发布本机模型或连接另一台 快乐帮' }),
     ]),
     el('div', { class: 'card-body peer-summary-body' }, [
       el('div', { class: 'peer-summary-status' }, [
@@ -277,7 +277,7 @@ function peerCard(ctx, peer, gateway, modal = false, modalState = null) {
           el('code', { class: 'mono', text: serveCommand }),
           el('button', { class: 'btn btn-icon', type: 'button', title: '复制 Serve 命令', attrs: { 'aria-label': '复制 Serve 命令' }, on: { click: () => ctx.copyText(serveCommand, ' Tailscale Serve 命令') } }, [icon('copy', 13)]),
         ]),
-        el('div', { class: 'hint', text: '停止 Serve：' + serveOffCommand + '。Serve 仅向 tailnet 提供服务；仍须自行配置 Tailscale ACL。不要使用 Funnel。gpt++ 不会安装、登录或自动重配置 Tailscale。授权令牌请通过可信渠道交接。' }),
+        el('div', { class: 'hint', text: '停止 Serve：' + serveOffCommand + '。Serve 仅向 tailnet 提供服务；仍须自行配置 Tailscale ACL。不要使用 Funnel。快乐帮 不会安装、登录或自动重配置 Tailscale。授权令牌请通过可信渠道交接。' }),
       ]),
     ]),
   ];
@@ -286,11 +286,11 @@ function peerCard(ctx, peer, gateway, modal = false, modalState = null) {
         icon('plug', 15),
         el('div', { class: 'grow' }, [
           el('h2', { text: '对等共享网关' }),
-          el('div', { class: 'modal-sub', text: '共享本机模型或连接另一台 gpt++，两者可以同时开启' }),
+          el('div', { class: 'modal-sub', text: '共享本机模型或连接另一台 快乐帮，两者可以同时开启' }),
         ]),
         el('button', { class: 'btn btn-icon', type: 'button', title: '关闭', attrs: { 'aria-label': '关闭' }, on: { click: () => ctx.closeModal() } }, [icon('x', 15)]),
       ])
-    : el('header', { class: 'card-head' }, [icon('plug', 14), el('span', { class: 'card-title', text: '对等共享网关' }), el('span', { class: 'card-desc', text: '共享本机模型或连接另一台 gpt++，两者可以同时开启' })]);
+    : el('header', { class: 'card-head' }, [icon('plug', 14), el('span', { class: 'card-title', text: '对等共享网关' }), el('span', { class: 'card-desc', text: '共享本机模型或连接另一台 快乐帮，两者可以同时开启' })]);
   const root = el('section', {
     class: modal ? 'modal peer-settings-modal' : 'card peer-card',
     attrs: modal ? { role: 'dialog', 'aria-modal': 'true', 'aria-label': '对等共享网关配置' } : {},
@@ -368,7 +368,7 @@ function updateCard(ctx, pathsSection) {
         el('div', { class: 'setting-main' }, [
           el('div', { class: 'setting-title', text: statusText }),
           el('div', { class: 'setting-desc', text: hasVersion && pending
-            ? '点击“立即更新”后将自动下载、安装并重新打开 gpt++；也可以稍后再更新。'
+            ? '点击“立即更新”后将自动下载、安装并重新打开 快乐帮；也可以稍后再更新。'
             : '手动检查会立即请求 GitHub Release；发现新版本后会先询问是否更新。' }),
           pending ? updateSummary(ctx, update) : null,
         ]),
@@ -484,7 +484,7 @@ function rollbackCard(ctx) {
         : null,
     ]));
     if (selected) {
-      children.push(el('div', { class: 'hint-warn rollback-warning', text: '\u56DE\u9000\u4F1A\u9000\u51FA gpt++ \u5E76\u8986\u76D6\u5F53\u524D\u7A0B\u5E8F\u7248\u672C\uFF1B\u672C\u5730\u63D0\u4F9B\u5546\u3001API Key \u548C\u7F51\u5173\u914D\u7F6E\u4F1A\u4FDD\u7559\u3002' }));
+      children.push(el('div', { class: 'hint-warn rollback-warning', text: '\u56DE\u9000\u4F1A\u9000\u51FA 快乐帮 \u5E76\u8986\u76D6\u5F53\u524D\u7A0B\u5E8F\u7248\u672C\uFF1B\u672C\u5730\u63D0\u4F9B\u5546\u3001API Key \u548C\u7F51\u5173\u914D\u7F6E\u4F1A\u4FDD\u7559\u3002' }));
     }
   }
   return el('div', { class: 'rollback-panel' }, children);

@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,7 +13,9 @@ test('Windows 打包配置使用稳定 appId、安全的内部文件名，并且
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.main, 'src/main/main.js');
   assert.equal(pkg.build.appId, 'com.ailuo.gptplus');
-  assert.equal(pkg.build.productName, 'gpt++');
+  assert.equal(pkg.productName, '快乐帮');
+  assert.equal(pkg.build.productName, pkg.productName);
+  assert.equal(pkg.build.nsis.shortcutName, pkg.productName);
   assert.equal(pkg.build.executableName, 'gpt-plus');
   assert.equal(pkg.build.publish.provider, 'github');
   assert.equal(pkg.build.publish.owner, 'ailuo04');
@@ -116,8 +118,9 @@ test('NSIS 在删除旧版本前先校验安装目录可重建、可写入', () 
 test('NSIS 安装会用程序本体图标重写桌面和开始菜单快捷方式', () => {
   const script = fs.readFileSync(path.join(ROOT, 'build', 'installer.nsh'), 'utf8');
   assert.match(script, /!macro customInstall/);
-  assert.match(script, /\$DESKTOP\\\$\{PRODUCT_NAME\}\.lnk.*\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}.*\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}/);
-  assert.match(script, /\$SMPROGRAMS\\\$\{PRODUCT_NAME\}\\\$\{PRODUCT_NAME\}\.lnk.*\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}.*\$INSTDIR\\\$\{APP_EXECUTABLE_FILENAME\}/);
+  assert.match(script, /CreateShortCut "\$newDesktopLink" "\$appExe" "" "\$appExe"/);
+  assert.match(script, /CreateShortCut "\$newStartMenuLink" "\$appExe" "" "\$appExe"/);
+  assert.match(script, /Delete "\$SMPROGRAMS\\gpt\+\+\\gpt\+\+\.lnk"/);
 });
 
 test('安装包图标满足 Windows 打包器的最小尺寸', () => {

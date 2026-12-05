@@ -1,4 +1,4 @@
-﻿// gpt++ 渲染层控制器：状态、路由、全局 chrome（状态栏/日志抽屉/弹窗/提示）。
+﻿// 快乐帮 渲染层控制器：状态、路由、全局 chrome（状态栏/日志抽屉/弹窗/提示）。
 //
 // 安全约定（全项目遵守）：
 //   1. 任何来自用户或 API 的字符串一律通过 textContent / 属性设置进入 DOM，绝不拼进 innerHTML。
@@ -1225,8 +1225,8 @@ function renderStartupControl() {
       ]),
     ]),
     el('div', { class: 'settings-startup-options', role: 'radiogroup', attrs: { 'aria-label': '选择开机自启动应用' } }, [
-      targetOption('gptplus', '仅 gpt++', '开机只启动 gpt++'),
-      targetOption('both', 'gpt++ + ChatGPT', '开机同时启动 gpt++ 和 ChatGPT'),
+      targetOption('gptplus', '仅 快乐帮', '开机只启动 快乐帮'),
+      targetOption('both', '快乐帮 + ChatGPT', '开机同时启动 快乐帮 和 ChatGPT'),
     ]),
   ]);
 }
@@ -1317,7 +1317,7 @@ async function saveStartupPreference(enabled, nextTarget) {
           target: next.target === 'both' ? 'both' : 'gptplus',
         }
       : { supported: true, enabled, target };
-    const targetLabel = target === 'both' ? 'gpt++ 和 ChatGPT' : '仅 gpt++';
+    const targetLabel = target === 'both' ? '快乐帮 和 ChatGPT' : '仅 快乐帮';
     toast(enabled ? `已开启开机自启动：${targetLabel}` : '已关闭开机自启动', 'ok');
     logLocal('info', enabled ? `已开启开机自启动：${targetLabel}` : '已关闭开机自启动');
   } catch (err) {
@@ -1333,7 +1333,7 @@ async function saveStartupPreference(enabled, nextTarget) {
 }
 
 /**
- * gpt++ 负责拉起 ChatGPT 时，如果 ChatGPT 自带的开机启动也开着，两边会抢跑：
+ * 快乐帮 负责拉起 ChatGPT 时，如果 ChatGPT 自带的开机启动也开着，两边会抢跑：
  * ChatGPT 自己先起来就不带调试端口，插件注入不进去。发现冲突时让用户二选一。
  * @param {{retries?: number}} [options] 其他弹窗占用时的剩余等待次数
  */
@@ -1373,8 +1373,8 @@ function openStartupConflictModal(own = {}) {
     try {
       if (choice === 'gptplus') {
         await api.disableChatGptOwnStartup();
-        toast('已关闭 ChatGPT 自带的开机启动，开机后由 gpt++ 拉起并注入插件', 'ok');
-        logLocal('info', '开机自启动：已关闭 ChatGPT 自带的开机启动，由 gpt++ 拉起 ChatGPT');
+        toast('已关闭 ChatGPT 自带的开机启动，开机后由 快乐帮 拉起并注入插件', 'ok');
+        logLocal('info', '开机自启动：已关闭 ChatGPT 自带的开机启动，由 快乐帮 拉起 ChatGPT');
       } else {
         const next = await api.setStartup({ enabled: true, target: 'gptplus' });
         state.startup = {
@@ -1383,7 +1383,7 @@ function openStartupConflictModal(own = {}) {
           target: next?.target === 'both' ? 'both' : 'gptplus',
         };
         renderChrome();
-        toast('已改为仅 gpt++ 开机自启动，ChatGPT 由它自己启动', 'ok');
+        toast('已改为仅 快乐帮 开机自启动，ChatGPT 由它自己启动', 'ok');
         logLocal('warn', '开机自启动：ChatGPT 由它自己启动，开机后插件不会自动注入');
       }
       closeModal();
@@ -1435,20 +1435,20 @@ function openStartupConflictModal(own = {}) {
         icon('alert', 14),
         el('div', {
           class: 'grow',
-          text: '开机时 gpt++ 和 ChatGPT 会同时启动 ChatGPT。ChatGPT 自己先启动时不带调试端口，'
-            + '用量信息栏、语音输入等插件无法注入；gpt++ 只能把刚打开的 ChatGPT 关掉再重开一次。请选择由谁负责启动：',
+          text: '开机时 快乐帮 和 ChatGPT 会同时启动 ChatGPT。ChatGPT 自己先启动时不带调试端口，'
+            + '用量信息栏、语音输入等插件无法注入；快乐帮 只能把刚打开的 ChatGPT 关掉再重开一次。请选择由谁负责启动：',
         }),
       ]),
       el('div', { class: 'startup-conflict-choices' }, [
         choiceCard({
           choice: 'gptplus',
           iconName: 'plug',
-          title: '由 gpt++ 拉起 ChatGPT',
+          title: '由 快乐帮 拉起 ChatGPT',
           badge: '推荐',
           lines: own.locked
             ? ['ChatGPT 的开机启动由系统策略强制开启，无法在这里关闭。']
             : [
-                '关闭 ChatGPT 自带的开机启动，开机后由 gpt++ 启动 ChatGPT 并正确注入插件。',
+                '关闭 ChatGPT 自带的开机启动，开机后由 快乐帮 启动 ChatGPT 并正确注入插件。',
                 '之后可在任务管理器的“启动应用”里重新开启 ChatGPT。',
               ],
           locked: own.locked === true,
@@ -1458,14 +1458,14 @@ function openStartupConflictModal(own = {}) {
           iconName: 'power',
           title: '由 ChatGPT 自己启动',
           lines: [
-            'gpt++ 改为“仅 gpt++”开机自启动，不再拉起 ChatGPT。',
-            '风险：开机后的 ChatGPT 不带插件，需要在 gpt++ 里点“重启 ChatGPT”才会注入。',
+            '快乐帮 改为“仅 快乐帮”开机自启动，不再拉起 ChatGPT。',
+            '风险：开机后的 ChatGPT 不带插件，需要在 快乐帮 里点“重启 ChatGPT”才会注入。',
           ],
         }),
       ]),
     ]),
     el('div', { class: 'modal-foot' }, [
-      el('span', { class: 'hint', text: '暂不处理则保持现状，冲突时 gpt++ 会自动重启 ChatGPT' }),
+      el('span', { class: 'hint', text: '暂不处理则保持现状，冲突时 快乐帮 会自动重启 ChatGPT' }),
       el('span', { class: 'right' }),
       el('button', { class: 'btn btn-ghost', type: 'button', on: { click: closeModal } }, [
         el('span', { text: '暂不处理' }),
@@ -1572,7 +1572,7 @@ async function startUpdateDownload() {
       toast(next.error || '更新失败', 'error');
       return;
     }
-    toast('正在更新，安装完成后会自动重新打开 gpt++', 'info');
+    toast('正在更新，安装完成后会自动重新打开 快乐帮', 'info');
   } catch (err) {
     toastError(err, '开始更新失败');
   }
@@ -1642,7 +1642,7 @@ function openUpdateModal() {
     el('header', { class: 'modal-head' }, [
       el('div', { class: 'modal-update-mark' }, [icon('download', 15)]),
       el('div', { class: 'modal-update-heading' }, [
-        el('h2', { text: '发现 gpt++ 新版本', attrs: { id: 'update-modal-title' } }),
+        el('h2', { text: '发现 快乐帮 新版本', attrs: { id: 'update-modal-title' } }),
         sub,
       ]),
     ]),
@@ -1677,7 +1677,7 @@ function openUpdateModal() {
         icon(current.status === 'downloading' ? 'download' : 'zap', 15),
         el('div', { class: 'grow' }, [
           el('div', { text: current.status === 'downloading' ? `正在下载 v${current.version || ''}` : current.status === 'downloaded' ? '更新已下载，正在准备安装' : `检测到最新版 v${current.version || ''}` }),
-          el('div', { class: 'faint', text: current.status === 'downloading' ? `下载进度 ${Math.round(current.percent || 0)}%，完成后会自动安装并重新打开 gpt++。` : '点击更新后将自动下载安装并重新打开 gpt++，无需操作安装向导。' }),
+          el('div', { class: 'faint', text: current.status === 'downloading' ? `下载进度 ${Math.round(current.percent || 0)}%，完成后会自动安装并重新打开 快乐帮。` : '点击更新后将自动下载安装并重新打开 快乐帮，无需操作安装向导。' }),
         ]),
       ]),
       summary,
@@ -2385,7 +2385,7 @@ async function boot() {
   renderChrome();
   renderCurrent(true, { preserveScrollTop: false });
   syncUsageAutoRefresh();
-  logLocal('info', '界面已就绪：gpt++ 渲染层 v1');
+  logLocal('info', '界面已就绪：快乐帮 渲染层 v1');
   document.documentElement.dataset.ready = '1';
   // 已有的冲突配置也要提示一次；更新弹窗占用时稍后再试。
   void checkStartupConflict({ retries: 30 });

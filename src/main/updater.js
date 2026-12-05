@@ -162,7 +162,7 @@ async function checkInstallWriteAccess({
     ok: false,
     dir,
     message: `安装目录不可写，更新已中止：${dir}（当前用户没有写入权限）。现有版本未被改动，`
-      + '请以管理员身份运行安装程序，或把 gpt++ 安装到可写目录后再更新。',
+      + '请以管理员身份运行安装程序，或把 快乐帮 安装到可写目录后再更新。',
   });
 
   const probeDir = path.join(parentDir, probe);
@@ -445,7 +445,7 @@ function setupAutoUpdater(options = {}) {
   autoUpdater.on('checking-for-update', () => {
     checking = true;
     publish({ status: 'checking', error: null });
-    log('info', '正在检查 gpt++ 更新');
+    log('info', '正在检查 快乐帮 更新');
   });
 
   const markLatest = () => {

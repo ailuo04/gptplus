@@ -34,7 +34,7 @@ const BALANCE_ADAPTERS = new Set(['sub2api', 'newapi']);
 
 const BUILTIN_PLUGIN_DEFINITIONS = Object.freeze([
   Object.freeze({
-    id: 'custom-imagegen', name: '自定义生图', version: '1.0.0', author: 'gpt++',
+    id: 'custom-imagegen', name: '自定义生图', version: '1.0.0', author: '快乐帮',
     category: '创作', icon: 'image', builtIn: true, defaultInstalled: false, defaultEnabled: false, configurable: true,
     description: '使用你自己的 URL、API Key 和模型生成图片，配套安装可自动匹配的生图技能。',
     detail: '支持 OpenAI 兼容 Images API。可停用内置 imagegen 技能以自动优先；不代表关闭底层工具或保证模型每次自动选择。执行器固定调用你的服务，失败不回退。',
@@ -44,7 +44,7 @@ const BUILTIN_PLUGIN_DEFINITIONS = Object.freeze([
     id: 'usage-statusline',
     name: 'ChatGPT 用量信息栏',
     version: '1.0.0',
-    author: 'gpt++',
+    author: '快乐帮',
     category: '效率',
     icon: 'activity',
     description: '在 ChatGPT 输入框下方显示生成速度、缓存命中率、上下文占用和当前模型额度。',
@@ -59,7 +59,7 @@ const BUILTIN_PLUGIN_DEFINITIONS = Object.freeze([
     id: 'voice-input',
     name: '语音输入',
     version: '1.0.0',
-    author: 'gpt++',
+    author: '快乐帮',
     category: '效率',
     icon: 'mic',
     description: '在 ChatGPT 输入框的发送键旁加入麦克风按钮，把语音转成文字。',
@@ -253,7 +253,7 @@ function createPluginManager({ store, definitions = BUILTIN_PLUGIN_DEFINITIONS }
       id,
       name: String(raw.name || id).trim() || id,
       version: String(raw.version || '1.0.0').trim() || '1.0.0',
-      author: String(raw.author || 'gpt++').trim() || 'gpt++',
+      author: String(raw.author || '快乐帮').trim() || '快乐帮',
       category: String(raw.category || '其它').trim() || '其它',
       icon: String(raw.icon || 'box').trim() || 'box',
       description: String(raw.description || '').trim(),

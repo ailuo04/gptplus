@@ -95,7 +95,7 @@ function createImagegenSkill({ codexHome, configPath, appConfigPath, backup } = 
   function verifyAssets() {
     if (!fs.existsSync(skillDir)) return false;
     const marker = read(path.join(skillDir, MARKER));
-    if (!marker) throw new Error('同名技能不是 gpt++ 管理的技能，未覆盖');
+    if (!marker) throw new Error('同名技能不是 快乐帮 管理的技能，未覆盖');
     let hashes;
     try { hashes = JSON.parse(marker); } catch { throw new Error('生图技能标记已被修改，未覆盖'); }
     for (const name of fileNames) {

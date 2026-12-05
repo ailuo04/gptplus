@@ -23,7 +23,7 @@ const { atomicWrite, validateConfig } = require('./client-config-files.js');
 
 const MANAGED_KEYS = ['model', 'model_provider', 'model_catalog_json'];
 const PROVIDER_ID = 'gptplus';
-const PROVIDER_NAME = 'gpt++ Gateway';
+const PROVIDER_NAME = '快乐帮 Gateway';
 const DEFAULT_PORT = 18120;
 const DEFAULT_HOST = '127.0.0.1';
 const BACKUP_KEEP = 10;

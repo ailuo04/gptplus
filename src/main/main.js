@@ -21,15 +21,15 @@ if (process.env.ELECTRON_RUN_AS_NODE && !process.env.GPTPLUS_RELAUNCHED) {
       spawn(electronExe, [path.resolve(__dirname, '..', '..'), ...process.argv.slice(2)], {
         env, detached: true, stdio: 'ignore', windowsHide: false,
       }).unref();
-      console.error('[gpt++] 检测到 ELECTRON_RUN_AS_NODE，已用正确的 Electron 运行时重新启动');
+      console.error('[快乐帮] 检测到 ELECTRON_RUN_AS_NODE，已用正确的 Electron 运行时重新启动');
       process.exit(0);
     }
   } catch (err) {
-    console.error('[gpt++] 无法自动纠正 ELECTRON_RUN_AS_NODE: ' + err.message);
+    console.error('[快乐帮] 无法自动纠正 ELECTRON_RUN_AS_NODE: ' + err.message);
     console.error('       请先执行: Remove-Item Env:ELECTRON_RUN_AS_NODE  然后 npm start');
     process.exit(1);
   }
-  console.error('[gpt++] 请先执行: Remove-Item Env:ELECTRON_RUN_AS_NODE  然后 npm start');
+  console.error('[快乐帮] 请先执行: Remove-Item Env:ELECTRON_RUN_AS_NODE  然后 npm start');
   process.exit(1);
 }
 
@@ -51,7 +51,7 @@ const {
 if (process.platform === 'win32') app.setAppUserModelId('com.ailuo.gptplus');
 
 const { createWindowLifecycle } = require('./window-lifecycle.js');
-const { TRAY_ICON_DATA_URL } = require('./tray-icon.js');
+const { APP_ICON_PATH, TRAY_ICON_DATA_URL } = require('./tray-icon.js');
 const { setupAutoUpdater, cleanupInstalledUpdateCache } = require('./updater.js');
 const { autoUpdater } = require('electron-updater');
 const { launchChatGptAndVerify, relaunchChatGpt, findChatGptDebugPort, listChatGptPids } = require('../core/chatgpt-launch.js');
@@ -87,6 +87,11 @@ if (isSmoke) {
   // core/paths.js 读这个变量决定数据目录（纯 Node 模块，不依赖 electron）
   process.env.GPTPLUS_HOME = path.join(sandbox, 'gptplus');
   process.env.CODEX_HOME = path.join(sandbox, 'codex');
+} else if (process.platform === 'win32' && app.isPackaged) {
+  // Continue using the old Windows profile so an upgrade or rollback keeps the same data.
+  const profile = path.join(app.getPath('appData'), 'gpt++');
+  fs.mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
 }
 
 // 语音模块会在加载时读取 paths.js；必须先完成冒烟测试目录隔离。
@@ -134,14 +139,14 @@ function refreshTrayMenu() {
   if (!tray || !ctx?.gateway) return;
   const running = !!ctx.gateway.getState().running;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: '显示 gpt++', click: showWindow },
+    { label: '显示 快乐帮', click: showWindow },
     { type: 'separator' },
     {
       label: running ? '停止本地网关' : '启动本地网关',
       click: () => { void toggleGatewayFromTray(); },
     },
     { type: 'separator' },
-    { label: '退出 gpt++', click: quitApplication },
+    { label: '退出 快乐帮', click: quitApplication },
   ]));
 }
 
@@ -403,7 +408,7 @@ async function handlePluginChange(event) {
 function createTray() {
   if (isSmoke || tray) return;
   tray = new Tray(nativeImage.createFromDataURL(TRAY_ICON_DATA_URL));
-  tray.setToolTip('gpt++');
+  tray.setToolTip('快乐帮');
   tray.on('click', () => {
     if (win && !win.isDestroyed() && win.isVisible()) win.hide();
     else showWindow();
@@ -445,7 +450,8 @@ function createWindow() {
     show: false,
     // Windows 合成器在隐藏窗口首次提交 surface 时可能短暂使用黑色；透明度归零可以把这次提交隔离在不可见状态。
     opacity: 0,
-    title: 'gpt++',
+    title: '快乐帮',
+    icon: APP_ICON_PATH,
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -714,7 +720,7 @@ app.whenReady().then(async () => {
     showWindow();
   });
 }).catch((err) => {
-  dialog.showErrorBox('无法启动 gpt++', err?.code === 'SECURE_STORAGE_ERROR'
+  dialog.showErrorBox('无法启动 快乐帮', err?.code === 'SECURE_STORAGE_ERROR'
     ? err.message
     : '无法安全加载本机配置，请检查配置文件和系统安全存储后重试');
   process.exitCode = 1;

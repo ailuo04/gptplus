@@ -384,7 +384,7 @@ async function createCodexAppServer(opts = {}) {
     await request('initialize', {
       clientInfo: {
         name: opts.clientInfo?.name || 'gptplus',
-        title: opts.clientInfo?.title || 'gpt++',
+        title: opts.clientInfo?.title || '快乐帮',
         version: String(opts.appVersion || '0.0.0'),
       },
       capabilities: {

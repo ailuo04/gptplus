@@ -390,7 +390,7 @@ function decryptProviderConfig({ fileName, bytes } = {}) {
     fail('INVALID_FILE', '配置文件不是有效的 JSON 格式');
   }
   if (!isPlainObject(envelope)) fail('INVALID_FILE', '配置文件结构无效');
-  if (envelope.format !== FILE_FORMAT) fail('INVALID_FILE', '不是 gpt++ 提供商配置文件');
+  if (envelope.format !== FILE_FORMAT) fail('INVALID_FILE', '不是 快乐帮 提供商配置文件');
   if (envelope.version !== FILE_VERSION) fail('UNSUPPORTED_VERSION', '不支持的配置文件版本');
   return decryptProviderConfigV4({ envelope });
 }
@@ -402,7 +402,7 @@ function inspectProviderConfigFile({ fileName, bytes } = {}) {
   let envelope;
   try { envelope = JSON.parse(raw.toString('utf8')); } catch { fail('INVALID_FILE', '配置文件不是有效的 JSON 格式'); }
   if (!isPlainObject(envelope)) fail('INVALID_FILE', '配置文件结构无效');
-  if (envelope.format !== FILE_FORMAT) fail('INVALID_FILE', '不是 gpt++ 提供商配置文件');
+  if (envelope.format !== FILE_FORMAT) fail('INVALID_FILE', '不是 快乐帮 提供商配置文件');
   if (envelope.version !== FILE_VERSION) fail('UNSUPPORTED_VERSION', '不支持的配置文件版本');
   if (envelope.encryption !== PORTABLE_CIPHER || envelope.scope !== PORTABLE_SCOPE) {
     fail('UNSUPPORTED_ALGORITHM', '不支持的便携加密配置格式');

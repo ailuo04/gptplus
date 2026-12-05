@@ -30,7 +30,7 @@ function checkInjection({ text, gatewayState, catalogPath, expected, readFile, a
   const lines = splitKeepEol(text).map((line) => line.trimEnd());
   const headers = tableHeaderIndices(lines);
   const top = lines.slice(0, headers[0] ?? lines.length);
-  if (readString(top, 'model_provider') !== 'gptplus') return 'Codex 未选用 gpt++ 网关提供商。';
+  if (readString(top, 'model_provider') !== 'gptplus') return 'Codex 未选用 快乐帮 网关提供商。';
   if (!samePath(readString(top, 'model_catalog_json'), catalogPath)) return 'Codex 模型目录指向错误或未配置。';
   const providerTable = headers.findIndex((i) => /^\s*\[\s*model_providers\s*\.\s*gptplus\s*\]\s*(?:#.*)?$/.test(lines[i]));
   if (providerTable === -1) return 'Codex 网关提供商段缺失。';
@@ -117,7 +117,7 @@ async function listCatalogModels(catalogPath, { preferredPath, appVersion } = {}
       'model_catalog_json = ' + tomlString(catalog),
       'model_provider = "gptplus"',
       '[model_providers.gptplus]',
-      'name = "gpt++ Catalog Diagnosis"',
+      'name = "快乐帮 Catalog Diagnosis"',
       'base_url = "http://127.0.0.1:1/v1"',
       'wire_api = "responses"',
       '',
@@ -127,7 +127,7 @@ async function listCatalogModels(catalogPath, { preferredPath, appVersion } = {}
         executable: candidate.path, workDir: root, args: ['app-server', '--stdio'], appVersion,
         env: { CODEX_HOME: temporary, OPENAI_API_KEY: undefined, CODEX_API_KEY: undefined },
         configOverrides: ['features.plugins=false', 'features.remote_plugin=false'],
-        clientInfo: { name: 'gptplus-diagnostics', title: 'gpt++ 模型目录诊断' }, initializeTimeoutMs: 8000, gracefulCloseMs: 1200,
+        clientInfo: { name: 'gptplus-diagnostics', title: '快乐帮 模型目录诊断' }, initializeTimeoutMs: 8000, gracefulCloseMs: 1200,
       });
       try { return { slugs: await appServer.listModels({ timeoutMs: 5000 }), engine }; }
       finally { await appServer.close(); }

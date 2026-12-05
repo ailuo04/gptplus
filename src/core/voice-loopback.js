@@ -1,9 +1,9 @@
 'use strict';
-// 系统音频回环采集（仅 Windows）：在 gpt++ 自己的 Electron 主进程里开一个隐藏采集窗口，
+// 系统音频回环采集（仅 Windows）：在 快乐帮 自己的 Electron 主进程里开一个隐藏采集窗口，
 // 用 setDisplayMediaRequestHandler 自动批准屏幕源并返回系统回环音频（audio: 'loopback'），
 // 窗口内重采样成 16 kHz PCM16 后经 IPC 推给现有流式识别通道。
 // 不在 ChatGPT 页面里调 getDisplayMedia：那个请求由 ChatGPT 自己的主进程处理，
-// gpt++ 无法为它设置 handler，也无法保证它返回回环音频。
+// 快乐帮 无法为它设置 handler，也无法保证它返回回环音频。
 // 本文件只在主进程使用；electron 采用惰性 require，普通 Node（单测）下可安全加载。
 
 const fs = require('node:fs');
@@ -32,7 +32,7 @@ function loopbackAvailable() {
 
 /** 隐藏采集窗口的页面：自包含，nodeIntegration 下用 ipcRenderer 回传 PCM。 */
 function capturePageHtml(channel) {
-  return '<!doctype html><html><head><meta charset="utf-8"><title>gpt++ voice loopback</title></head><body><script>'
+  return '<!doctype html><html><head><meta charset="utf-8"><title>快乐帮 voice loopback</title></head><body><script>'
     + '(function () {\n'
     + "'use strict';\n"
     + 'var ipcRenderer = require("electron").ipcRenderer;\n'
@@ -118,7 +118,7 @@ function capturePageHtml(channel) {
  */
 function createLoopbackCapture(options = {}) {
   const api = options.electronImpl || electronApi();
-  if (!api) throw new Error('系统音频回环需要 gpt++ 桌面运行时');
+  if (!api) throw new Error('系统音频回环需要 快乐帮 桌面运行时');
   if (process.platform !== 'win32' && !options.electronImpl) throw new Error('系统音频回环仅支持 Windows');
   const { BrowserWindow, desktopCapturer, session, ipcMain } = api;
   const onPcm = typeof options.onPcm === 'function' ? options.onPcm : () => {};

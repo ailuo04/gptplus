@@ -346,7 +346,7 @@ function registerIpc(deps) {
     return next;
   });
 
-  // ChatGPT 自带的开机启动会和“gpt++ 拉起 ChatGPT”抢跑，界面据此提示用户二选一。
+  // ChatGPT 自带的开机启动会和“快乐帮 拉起 ChatGPT”抢跑，界面据此提示用户二选一。
   const chatgptStartupTask = startup?.chatgptTask || {
     read: readChatGptStartupTask,
     disable: disableChatGptStartupTask,
@@ -363,7 +363,7 @@ function registerIpc(deps) {
   });
   handle('gptplus:startup:chatgpt:disable', async () => {
     const result = await chatgptStartupTask.disable(chatgptStartupOptions());
-    ctx.log({ level: 'info', msg: '已关闭 ChatGPT 自带的开机启动，改由 gpt++ 拉起 ChatGPT' });
+    ctx.log({ level: 'info', msg: '已关闭 ChatGPT 自带的开机启动，改由 快乐帮 拉起 ChatGPT' });
     return result;
   });
 
@@ -450,7 +450,7 @@ function registerIpc(deps) {
     const picked = await dialog.showSaveDialog({
       title: '导出便携提供商配置',
       defaultPath,
-      filters: [{ name: 'gpt++ 提供商配置', extensions: [FILE_EXTENSION.slice(1)] }],
+      filters: [{ name: '快乐帮 提供商配置', extensions: [FILE_EXTENSION.slice(1)] }],
       properties: ['showOverwriteConfirmation', 'createDirectory'],
     });
     if (!picked || picked.canceled || !picked.filePath) return { canceled: true };
@@ -467,7 +467,7 @@ function registerIpc(deps) {
     const picked = await dialog.showOpenDialog({
       title: '选择便携加密提供商配置',
       properties: ['openFile'],
-      filters: [{ name: 'gpt++ 便携加密提供商配置', extensions: [FILE_EXTENSION.slice(1)] }],
+      filters: [{ name: '快乐帮 便携加密提供商配置', extensions: [FILE_EXTENSION.slice(1)] }],
     });
     if (!picked || picked.canceled || !Array.isArray(picked.filePaths) || !picked.filePaths[0]) {
       return { canceled: true };

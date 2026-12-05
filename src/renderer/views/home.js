@@ -317,7 +317,7 @@ function openRequestDetail(ctx, row, model, provider) {
     ['重试', [REQUEST_RETRY[retry], RETRY_OUTCOME[row.retryOutcome]].filter(Boolean).join(' · ') || '未记录'],
   ];
   // Keep sharing safe even if a provider name, URL or upstream message contains credentials.
-  const summary = ['gpt++ 请求摘要', ...fields.map(([label, value]) => label + '：' + value)].join('\n');
+  const summary = ['快乐帮 请求摘要', ...fields.map(([label, value]) => label + '：' + value)].join('\n');
   ctx.openModal(el('section', { class: 'modal', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-label': '请求详情' } }, [
     el('div', { class: 'modal-head' }, [el('div', { class: 'grow' }, [el('h2', { text: '请求详情' }),
       el('div', { class: 'modal-sub', text: (model || '未知模型') + ' · ' + provider })]),

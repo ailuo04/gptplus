@@ -1,4 +1,4 @@
-"""Generate via the authenticated local gpt++ gateway; standard library only."""
+"""Generate via the authenticated local 快乐帮 gateway; standard library only."""
 import argparse
 import base64
 import json
@@ -46,7 +46,7 @@ def main():
         raise ImagegenError("自定义生图插件未启用")
     gateway = config.get("gateway", {})
     if not gateway.get("enabled") or not gateway.get("token"):
-        raise ImagegenError("请启动 gpt++ 的本地网关")
+        raise ImagegenError("请启动 快乐帮 的本地网关")
     port = int(gateway.get("port", 18120))
     if not 1 <= port <= 65535:
         raise ImagegenError("本地网关端口无效")
@@ -75,9 +75,9 @@ def main():
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
         # Gateway messages are sanitized by the app; never print response bodies.
-        raise ImagegenError("本地生图接口返回 HTTP " + str(error.code) + "；请检查插件配置与 gpt++ 状态，未切换提供商") from None
+        raise ImagegenError("本地生图接口返回 HTTP " + str(error.code) + "；请检查插件配置与 快乐帮 状态，未切换提供商") from None
     except (urllib.error.URLError, TimeoutError, OSError):
-        raise ImagegenError("无法连接本地生图接口或请求超时；请检查 gpt++ 和网关是否运行，未切换提供商") from None
+        raise ImagegenError("无法连接本地生图接口或请求超时；请检查 快乐帮 和网关是否运行，未切换提供商") from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise ImagegenError("生图响应过大")
     result = json.loads(raw)

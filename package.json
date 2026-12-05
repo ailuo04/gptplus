@@ -1,7 +1,7 @@
 {
   "name": "gptplus",
-  "productName": "gpt++",
-  "version": "1.9.3",
+  "productName": "快乐帮",
+  "version": "1.9.4",
   "description": "为 ChatGPT 桌面客户端管理自定义模型提供商：本地网关 + 模型目录注入",
   "main": "src/main/main.js",
   "private": true,
@@ -38,7 +38,7 @@
   },
   "build": {
     "appId": "com.ailuo.gptplus",
-    "productName": "gpt++",
+    "productName": "快乐帮",
     "executableName": "gpt-plus",
     "electronLanguages": [
       "zh-CN",
@@ -88,7 +88,7 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "gpt++",
+      "shortcutName": "快乐帮",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false
     }

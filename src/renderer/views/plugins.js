@@ -1,4 +1,4 @@
-// 插件市场：管理随 gpt++ 发布的插件状态与插件自己的轻量配置。
+// 插件市场：管理随 快乐帮 发布的插件状态与插件自己的轻量配置。
 
 import { createSelectPicker } from '../app.js';
 
@@ -285,7 +285,7 @@ function openImageConfig(ctx, plugin) {
         ctx.el('span', { class: 'hint', text: '启用时备份并修改 Codex 技能设置，停用已知内置 imagegen 技能；不删除内置文件，停用插件时撤回这项设置。' }),
       ])]),
       ctx.el('p', { class: 'setting-desc', text: '不能保证模型每次都自动选择该技能，也不代表关闭底层生图工具。启用或修改默认设置后，请重启 ChatGPT 并开启新对话；需要确定选中时可使用 $gptplus-imagegen。' }),
-      ctx.el('p', { class: 'hint', text: '通过技能生成时 gpt++ 与本地网关必须保持运行；下方配置验证无需网关。技能脚本需要 Python 3，可使用客户端自带运行时；不会自动安装依赖。' }),
+      ctx.el('p', { class: 'hint', text: '通过技能生成时 快乐帮 与本地网关必须保持运行；下方配置验证无需网关。技能脚本需要 Python 3，可使用客户端自带运行时；不会自动安装依赖。' }),
       verify, verifyResult,
     ]),
     ctx.el('div', { class: 'modal-foot' }, [

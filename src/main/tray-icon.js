@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// 原 app 图标的透明背景版本，托盘和后续打包入口共用这一份资源。
+// 托盘、窗口和侧栏共用 32px PNG，Windows 安装包使用同图的 256px 版本。
 const APP_ICON_PATH = path.join(__dirname, 'assets', 'app-icon.png');
 const TRAY_ICON_DATA_URL = `data:image/png;base64,${fs.readFileSync(APP_ICON_PATH).toString('base64')}`;
 

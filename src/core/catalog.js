@@ -112,7 +112,7 @@ function createCatalog({ store, paths } = {}) {
       // 必填字段（缺一个 codex debug models 就会报 missing field）
       slug: slugForProvider(provider, model.id, providers),
       display_name: `${label} (${provider.name})`,
-      description: `Custom model ${label} served by ${provider.name} through the gpt++ local gateway.`,
+      description: `Custom model ${label} served by ${provider.name} through the 快乐帮 local gateway.`,
       default_reasoning_level: 'medium',
       supported_reasoning_levels: (reasoning ? REASONING_LEVELS_FULL : REASONING_LEVELS_BASIC).map(
         (l) => ({ ...l }),

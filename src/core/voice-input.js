@@ -935,7 +935,7 @@ function voicePageRuntime(engine, readyWaitMs, localReady, language, spaceHoldMs
   async function startRecording() {
     if (state.disposed || state.recorder || state.session || state.status === 'recording' || state.status === 'transcribing') return;
     if (!bridgeReady()) {
-      fail(isZh() ? 'gpt++ 未连接，请先启动 gpt++' : 'gpt++ is not connected');
+      fail(isZh() ? '快乐帮 未连接，请先启动 快乐帮' : '快乐帮 is not connected');
       return;
     }
     if (LOOPBACK) {
@@ -1306,7 +1306,7 @@ function voicePageRuntime(engine, readyWaitMs, localReady, language, spaceHoldMs
   function beginDictation() {
     state.lastError = '';
     if (!bridgeReady()) {
-      fail(isZh() ? 'gpt++ 未连接，请先启动 gpt++' : 'gpt++ is not connected');
+      fail(isZh() ? '快乐帮 未连接，请先启动 快乐帮' : '快乐帮 is not connected');
       return;
     }
     if (ENGINE === 'local' && !state.localReady) requestPreparation();
@@ -1509,7 +1509,7 @@ function voicePageRuntime(engine, readyWaitMs, localReady, language, spaceHoldMs
     if (state.status === 'requesting') return;
     if (ENGINE === 'system') {
       if (!bridgeReady()) {
-        fail(isZh() ? 'gpt++ 未连接，请先启动 gpt++' : 'gpt++ is not connected');
+        fail(isZh() ? '快乐帮 未连接，请先启动 快乐帮' : '快乐帮 is not connected');
         return;
       }
       focusEditor();

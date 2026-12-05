@@ -1,11 +1,11 @@
 ---
 name: gptplus-imagegen
-description: Use when the user asks to generate a new raster image, draw a picture, or create an illustration, photo, cover, or bitmap asset using their configured gpt++ image provider. Supports text-to-image only; not editing existing images, SVG/code-native visuals, or image analysis.
+description: Use when the user asks to generate a new raster image, draw a picture, or create an illustration, photo, cover, or bitmap asset using their configured 快乐帮 image provider. Supports text-to-image only; not editing existing images, SVG/code-native visuals, or image analysis.
 ---
 
-# gpt++ Custom Image Generation
+# 快乐帮 Custom Image Generation
 
-Use the user's configured image service through the bundled executor. URL, API key and model are read by gpt++; do not ask the user to paste credentials into chat or place credentials in prompts, commands, files or logs.
+Use the user's configured image service through the bundled executor. URL, API key and model are read by 快乐帮; do not ask the user to paste credentials into chat or place credentials in prompts, commands, files or logs.
 
 ## Per-request settings
 - Saved plugin settings are defaults. Determine overrides only from the current image request: pass flags only for explicitly requested output settings; omit every unspecified setting so the executor uses its saved default.
@@ -22,6 +22,6 @@ Use the user's configured image service through the bundled executor. URL, API k
    Optional parameters: `--resolution 1K|2K|4K`, `--aspect-ratio 1:1|4:3|3:4|16:9|9:16`, `--n 1` (1-4), `--quality low|medium|high|auto` and `--background auto|opaque|transparent`. Omit unspecified flags so the saved plugin defaults apply; translate the user's explicitly requested size, ratio, quality and background into these flags. The plugin maps 1K/2K/4K to a 1024/2048/4096-pixel long edge; do not promise the provider supports every resulting size. Providers may not support every size or option; report their rejection instead of silently lowering or changing the setting. There is no URL, key or model override.
 4. Parse the JSON result's `paths`; inspect the generated image and render the actual saved file inline. Report its absolute path. The executor uses the returned file format and never overwrites existing files; choose a new filename if necessary.
 
-Keep gpt++ and its local gateway running. A provider refusal, connection/authentication failure, unsupported parameter or missing configuration must be reported accurately. Do not switch to another provider or built-in image generation without the user's explicit choice. This skill does not support reference-image editing; explain that limit rather than silently generating an unrelated replacement.
+Keep 快乐帮 and its local gateway running. A provider refusal, connection/authentication failure, unsupported parameter or missing configuration must be reported accurately. Do not switch to another provider or built-in image generation without the user's explicit choice. This skill does not support reference-image editing; explain that limit rather than silently generating an unrelated replacement.
 
 The plugin's default preference disables the known built-in imagegen skill, not the underlying image tool. Automatic skill selection remains the client's/model's decision. If explicit selection is needed, the user can invoke `$gptplus-imagegen` in a new conversation after restarting the client.

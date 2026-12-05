@@ -32,7 +32,7 @@ function createProviderDropOverlay(ctx) {
     el('div', { class: 'provider-file-drop-card' }, [
       el('div', { class: 'provider-file-drop-icon' }, [icon('box', 19)]),
       el('div', { class: 'provider-file-drop-title', text: '松开鼠标即可导入' }),
-      el('div', { class: 'provider-file-drop-hint', text: 'gpt++ 会检查文件并展示导入预览' }),
+      el('div', { class: 'provider-file-drop-hint', text: '快乐帮 会检查文件并展示导入预览' }),
     ]),
   ]);
   providerDropOverlay.hidden = true;
@@ -413,7 +413,7 @@ function openExportDialog(ctx, initialIds = null) {
     ]),
     el('div', { class: 'note note-warn' }, [
       icon('alert', 14),
-      el('div', { class: 'grow', text: '文件外层保持可读取的 JSON，完整配置由应用内置密钥加密，不需要文件密码，可在安装同版本 gpt++ 的其他电脑导入。' }),
+      el('div', { class: 'grow', text: '文件外层保持可读取的 JSON，完整配置由应用内置密钥加密，不需要文件密码，可在安装同版本 快乐帮 的其他电脑导入。' }),
     ]),
   ]);
 

@@ -71,14 +71,19 @@ Var pid
   Pop $R7
 !macroend
 
-; NSIS upgrades keep an existing shortcut when its target still exists. Rewrite
-; both shortcuts so an older external .ico path cannot survive an upgrade.
+; NSIS can preserve old shortcut icon paths during an upgrade. Refresh only
+; the shortcuts owned by the installer, then remove the old extra menu entry.
 !macro customInstall
-  ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-    CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWNORMAL "" "${PRODUCT_NAME}"
-    CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
-    CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 SW_SHOWNORMAL "" "${PRODUCT_NAME}"
+  ${if} ${FileExists} "$newDesktopLink"
+    CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 SW_SHOWNORMAL "" "${PRODUCT_NAME}"
+    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
   ${endIf}
+  ${if} ${FileExists} "$newStartMenuLink"
+    CreateShortCut "$newStartMenuLink" "$appExe" "" "$appExe" 0 SW_SHOWNORMAL "" "${PRODUCT_NAME}"
+    WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+  ${endIf}
+  Delete "$SMPROGRAMS\gpt++\gpt++.lnk"
+  RMDir "$SMPROGRAMS\gpt++"
 !macroend
 
 !macro customCheckAppRunning
@@ -118,7 +123,7 @@ Var pid
 
   !insertmacro GPTPLUS_ENSURE_INSTALL_WRITABLE $R6
   ${if} $R6 != 1
-    MessageBox MB_OK|MB_ICONSTOP "gpt++ cannot be installed into:$\r$\n$INSTDIR$\r$\n$\r$\nThis folder, or the folder above it, is read-only for the current user, so the installer cannot recreate it after removing the old version. Setup was aborted and the existing installation was left untouched. Run the installer as administrator, or choose a folder you can write to." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "${PRODUCT_NAME} cannot be installed into:$\r$\n$INSTDIR$\r$\n$\r$\nThis folder, or the folder above it, is read-only for the current user, so the installer cannot recreate it after removing the old version. Setup was aborted and the existing installation was left untouched. Run the installer as administrator, or choose a folder you can write to." /SD IDOK
     Quit
   ${endIf}
 !macroend

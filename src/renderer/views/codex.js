@@ -271,7 +271,7 @@ export function renderCodex(root, ctx, actions) {
       actions: [
         clientButton(ctx, '重启 ChatGPT', () => clientConfirm(ctx, '重启 ChatGPT', '请先保存正在进行的工作。ChatGPT 将退出并重新读取配置。',
           () => ctx.relaunchChatGpt(), [], '确认重启'), { icon: 'refresh' }),
-        clientButton(ctx, '还原注入', () => clientConfirm(ctx, '还原注入', '移除 gpt++ 模型清单，重启 ChatGPT 后恢复官方模型。',
+        clientButton(ctx, '还原注入', () => clientConfirm(ctx, '还原注入', '移除 快乐帮 模型清单，重启 ChatGPT 后恢复官方模型。',
           () => restoreInject(ctx), [], '确认还原'), { icon: 'trash', disabled: !inject.enabled || viewState.restoreBusy }),
       ],
       metrics: [
